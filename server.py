@@ -162,7 +162,7 @@ def create_app(config=None):
   with engine.connect() as c:c.execute(text('SELECT 1'))
   return {'status':'ok','database':'connected'}
  @app.get('/api/status')
- def status(s=Depends(session_db)):return {'configured':bool(s.scalar(select(func.count()).select_from(User).where(User.role=='admin'))),'registration_enabled':setting(s,'registration_enabled',True),'mail_mode':'smtp' if cfg.mail_backend=='smtp' else 'development-file'}
+ def status(s=Depends(session_db)):return {'configured':bool(s.scalar(select(func.count()).select_from(User).where(User.role=='admin'))),'registration_enabled':setting(s,'registration_enabled',True),'mail_mode':cfg.mail_backend}
  @app.post('/api/setup')
  def setup(body:Credentials,request:Request,s=Depends(session_db)):
   throttle(request,s,'setup');lock_admin(s)
