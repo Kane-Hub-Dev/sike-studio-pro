@@ -1,0 +1,88 @@
+name: Import SIKE STUDIO project folders
+
+on:
+  push:
+    paths:
+      - ".github/workflows/import-project-folders.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  import-folders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out private repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Verify original source files and extract folders
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import zipfile
+
+          archive = pathlib.Path("SIKE-STUDIO-PRO-MULTIUSER.zip")
+          if not archive.is_file():
+              raise SystemExit("Expected project archive is missing.")
+
+          prefix = "sikestudio-platform/"
+          folders = ("private", "public", "tests", "migrations", "docs")
+
+          with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"Archive CRC check failed: {bad}")
+
+              manifest_path = prefix + "source-integrity.json"
+              manifest = json.loads(z.read(manifest_path))
+              for filename, expected in manifest.items():
+                  source_path = prefix + "private/sources/" + filename
+                  actual = hashlib.sha256(z.read(source_path)).hexdigest()
+                  if actual != expected:
+                      raise SystemExit(f"Original source integrity check failed: {filename}")
+
+              copied = 0
+              for folder in folders:
+                  folder_prefix = prefix + folder + "/"
+                  entries = [n for n in z.namelist() if n.startswith(folder_prefix) and not n.endswith("/")]
+                  if not entries:
+                      raise SystemExit(f"Required folder is empty or missing: {folder}")
+
+                  for member in entries:
+                      relative = member[len(prefix):]
+                      destination = pathlib.PurePosixPath(relative)
+                      if destination.is_absolute() or ".." in destination.parts:
+                          raise SystemExit(f"Unsafe archive path: {member}")
+
+                      target = pathlib.Path(*destination.parts)
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      payload = z.read(member)
+
+                      if target.exists() and target.read_bytes() != payload:
+                          raise SystemExit(f"Refusing to overwrite a different existing file: {relative}")
+
+                      target.write_bytes(payload)
+                      copied += 1
+
+              print(f"Extracted {copied} files from {', '.join(folders)}.")
+              print(f"Verified {len(manifest)} original source-file SHA-256 checksums.")
+
+          PY
+
+      - name: Commit the five project folders
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --force private public tests migrations docs
+          if git diff --cached --quiet; then
+            echo "No folder changes to commit."
+          else
+            git commit -m "Add complete SIKE STUDIO project folders"
+            git push origin HEAD:main
+          fi
