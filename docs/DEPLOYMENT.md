@@ -5,10 +5,10 @@
 Use a Python/container service with durable storage, or a VPS. Cloudflare Pages alone cannot run this backend. No provider purchase or deployment has been performed. Free service limits, sleep behavior and disk durability must be checked before selection. Supabase's free PostgreSQL plan is an optional production database, not an authentication replacement.
 
 1. Provision an empty PostgreSQL database. Obtain connection details through the provider dashboard. Use a direct or session-pooler connection compatible with migrations, not transaction pooling during schema updates. URL-encode password characters; require TLS with `?sslmode=require`. Use provider-specific CA verification where available.
-2. Keep DATABASE_URL and SMTP credentials only in server secrets. Never put a Supabase service-role key or database URL in frontend code. There is no browser database client.
-3. Set SIKE_PRODUCTION=1, SIKE_COOKIE_SECURE=1, PUBLIC_BASE_URL=https://sikestudio.me, MAIL_BACKEND=smtp, and valid SMTP settings. STARTTLS on port 587 is the supported default. Authenticate domain sending/SPF/DKIM/DMARC with your mail provider. Production fails closed without HTTPS/SMTP configuration; that does not prove deliverability. Test an actual external inbox before opening registration.
+2. Keep DATABASE_URL, email API keys and SMTP credentials only in server secrets. Never put a Supabase service-role key or database URL in frontend code. There is no browser database client.
+3. Set SIKE_PRODUCTION=1, SIKE_COOKIE_SECURE=1, PUBLIC_BASE_URL to the canonical HTTPS site URL, and MAIL_BACKEND=resend with RESEND_API_KEY and RESEND_FROM on hosts that block SMTP (such as Render Free). The Resend API uses HTTPS. Alternatively, use MAIL_BACKEND=smtp with valid SMTP settings on a host that permits SMTP. Authenticate the sending domain with the email provider's required DNS records. Production fails closed without HTTPS and a configured email transport. Test an actual external inbox before opening registration.
 4. Mount a persistent private data volume even with PostgreSQL (setup key, mail fallback metadata, operational files). Restrict OS permissions. Keep immutable private/sources and catalog in the application artifact. Health check: GET /healthz.
-5. Start one worker during initial migration/bootstrap. The app upgrades Alembic revisions and imports immutable source records. Claim admin before exposing public traffic. Remove any externally supplied SIKE_SETUP_KEY after claim. Keep the server-generated key private.
+5. Start one worker during initial migration/bootstrap. The app upgrades Alembic revisions and imports immutable source records. Set a high-entropy SIKE_SETUP_KEY as a secret environment variable before first launch, then claim the first administrator before opening public registration. Remove that environment variable after claim. Keep the key private.
 6. Configure reverse proxy HTTPS and trusted forwarded proxy addresses using the server's `--forwarded-allow-ips` option, limited to your actual proxy. Do not blindly trust arbitrary forwarded headers. Add infrastructure request limits, monitoring, disk quotas, patching and alerts.
 
 ## PostgreSQL / Supabase permissions
@@ -35,4 +35,4 @@ After hosting is chosen, add sikestudio.me and optionally www through that host,
 
 ## Remaining release gates
 
-Real SMTP external-inbox verification; real Supabase/host connection and provider permissions; production restore drill; DNS/TLS; operational monitoring and independent security review. No silent paid dependency is required by the code.
+Real external-inbox verification through the selected email transport; real PostgreSQL/host connection and provider permissions; production restore drill; DNS/TLS; operational monitoring and independent security review. No silent paid dependency is required by the code.
