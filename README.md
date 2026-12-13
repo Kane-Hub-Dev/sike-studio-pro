@@ -13,7 +13,7 @@ uvicorn server:app --host 0.0.0.0 --port 8010
 ```
 Open **http://localhost:8010**. In a second terminal in the same environment run `python manage.py setup-key`. Choose Sign in and claim the first administrator using that private key, your email and a password of at least 12 characters. There is no default password. Do not expose an unclaimed instance publicly. The bootstrap administrator is verified by possession of the server key; members must verify their email.
 
-Development email is written to `private/mail/*.eml` (or `$SIKE_DATA_DIR/mail`). Open the verification/recovery link there. This is **not external email delivery**. Use SMTP in production. Never serve the private directory as static files.
+Development email is written to `private/mail/*.eml` (or `$SIKE_DATA_DIR/mail`). Open the verification/recovery link there. This is **not external email delivery**. In production, use the Resend HTTPS API (`MAIL_BACKEND=resend`) on hosts that block SMTP, or SMTP on hosts that permit it. Never serve the private directory as static files.
 
 ### Docker
 
