@@ -1,0 +1,208 @@
+{
+  "manifests": {
+    "/home/user/sike-studio-php/source-integrity.json": {
+      "sike-brand-kit-and-video-system.md": true,
+      "sike-channel-niche-research.md": true,
+      "sike-launch-plan.md": true,
+      "sike-launch-checklist.md": true,
+      "sike-90-day-calendar.csv": true,
+      "sike-fact-sheet-template.csv": true,
+      "sike-weekly-hour-tracker.csv": true,
+      "sike_tts.py": true,
+      "Sike Production Playbook.pdf": true
+    },
+    "/home/user/sike-studio-refined/source-integrity.json": {
+      "sike-brand-kit-and-video-system.md": true,
+      "sike-channel-niche-research.md": true,
+      "sike-launch-plan.md": true,
+      "sike-launch-checklist.md": true,
+      "sike-90-day-calendar.csv": true,
+      "sike-fact-sheet-template.csv": true,
+      "sike-weekly-hour-tracker.csv": true,
+      "sike_tts.py": true,
+      "Sike Production Playbook.pdf": true
+    },
+    "/home/user/sike-studio-website/source-integrity.json": {
+      "Bold White S Logo on Red.png": true,
+      "Bold White S with Golden Dot.png": true,
+      "Sike Production Playbook.pdf": true,
+      "sike-90-day-calendar.csv": true,
+      "sike-brand-kit-and-video-system.md": true,
+      "sike-channel-niche-research.md": true,
+      "sike-fact-sheet-template.csv": true,
+      "sike-launch-checklist.md": true,
+      "sike-launch-plan.md": true,
+      "sike-weekly-hour-tracker.csv": true,
+      "sike_tts.py": true
+    },
+    "/home/user/sikestudio-pro/source-integrity.json": {
+      "Sike Production Playbook.pdf": true,
+      "sike-90-day-calendar.csv": true,
+      "sike-brand-kit-and-video-system.md": true,
+      "sike-channel-niche-research.md": true,
+      "sike-fact-sheet-template.csv": true,
+      "sike-launch-checklist.md": true,
+      "sike-launch-plan.md": true,
+      "sike-weekly-hour-tracker.csv": true,
+      "sike_tts.py": true
+    },
+    "/home/user/sikestudio-static/source-integrity.json": {
+      "sike-brand-kit-and-video-system.md": true,
+      "sike-channel-niche-research.md": true,
+      "sike-launch-plan.md": true,
+      "sike-launch-checklist.md": true,
+      "sike-90-day-calendar.csv": true,
+      "sike-fact-sheet-template.csv": true,
+      "sike-weekly-hour-tracker.csv": true,
+      "sike_tts.py": true,
+      "Sike Production Playbook.pdf": true
+    }
+  },
+  "uploads": [
+    {
+      "name": "Bold White S Logo on Red.png",
+      "bytes": 1229218,
+      "sha256": "72da8b8143eaf6084b7346d7b404841d75e025277652245791375d7150deb250"
+    },
+    {
+      "name": "Bold White S with Golden Dot.png",
+      "bytes": 608750,
+      "sha256": "e3ac2d087cf0707ffad7c9d464c65cdde3d80b258d107199a9c95015f0081e26"
+    },
+    {
+      "name": "Sike Production Playbook.pdf",
+      "bytes": 284889,
+      "sha256": "a9722eb285b7ec96dc377635d6f59d6a02e6b8afdb1aee620d5ef2317ab4d367"
+    },
+    {
+      "name": "sike-90-day-calendar.csv",
+      "bytes": 13129,
+      "sha256": "f6e4ff1f803f835c63b38020dfbd534809cf5390f72f22b2e5f3a0a6749f4b55"
+    },
+    {
+      "name": "sike-brand-kit-and-video-system.md",
+      "bytes": 32123,
+      "sha256": "5939cd8508e82eb11fb053370ac401b50fdc50802bd6f2f8bb2c05054adfbad9"
+    },
+    {
+      "name": "sike-channel-niche-research.md",
+      "bytes": 27265,
+      "sha256": "aa7c4aa8f572e6f16f7f8f99f312da5bd2b064ca7b3ba963cb7afe894d401ede"
+    },
+    {
+      "name": "sike-fact-sheet-template.csv",
+      "bytes": 978,
+      "sha256": "0e6235a1ad2aa125ab0b912ba8777dc86384d329f8f5b3e13595733d5c96d02a"
+    },
+    {
+      "name": "sike-launch-checklist.md",
+      "bytes": 3715,
+      "sha256": "ff113077179e4c3a77553719966d2bae91dfdabb791dac39bf5da0706ef7c2ce"
+    },
+    {
+      "name": "sike-launch-plan.md",
+      "bytes": 46794,
+      "sha256": "724c45c5c3e8a14d23d21071325b92a12ed2805b691e93972d089af0cf300184"
+    },
+    {
+      "name": "sike-weekly-hour-tracker.csv",
+      "bytes": 1114,
+      "sha256": "c5079263110b3c3ee4d04da9ebd98518d8b80d85cf5024dd17d14b1cd21d8d78"
+    },
+    {
+      "name": "sike_tts.py",
+      "bytes": 11100,
+      "sha256": "e00b82602e89620826132028ed73b9a5a1ddfb7f40a3b8fdcbc9c2f746fa4ae6"
+    }
+  ],
+  "legacy": {
+    "sources": 9,
+    "blocks": 169,
+    "tables": {
+      "users": 0,
+      "sessions": 0,
+      "projects": 0,
+      "tasks": 0,
+      "pins": 0,
+      "audit": 0,
+      "attempts": 0
+    }
+  },
+  "application_inventory": [
+    {
+      "file": "README.md",
+      "characters": 7733,
+      "sha256": "a96ca5b6e8ea9e21657d5d04c81f4eda12b07bf5b1c7209110c54caeedbab6b2"
+    },
+    {
+      "file": "manage.py",
+      "characters": 1597,
+      "sha256": "4bfdd74318b56e78b2116efd118d9feffbb728bc26a6c5735e26f74d2a210a19"
+    },
+    {
+      "file": "requirements.txt",
+      "characters": 85,
+      "sha256": "9e8d753ea61c4432288ea885dcbc1d3b94ee9c798e6221ef29e7f94ddcee1756"
+    },
+    {
+      "file": "server.py",
+      "characters": 11318,
+      "sha256": "d99d262d48d6078b40e08a8cfb38071e08cb4f9bf31908ce100a3f9765e4906e"
+    },
+    {
+      "file": "public/index.html",
+      "characters": 13615,
+      "sha256": "aa3a365478f807656c286629867affb440422121e8a9c1e8b26bc33455d371c5"
+    },
+    {
+      "file": "public/assets/marked.min.js",
+      "characters": 35479,
+      "sha256": "15fabce5b65898b32b03f5ed25e9f891a729ad4c0d6d877110a7744aa847a894"
+    },
+    {
+      "file": "public/assets/pro.css",
+      "characters": 23372,
+      "sha256": "f1344795d602eb646ef8f798bd7db90a555c63cba74cbf19a91276a06d3476aa"
+    },
+    {
+      "file": "public/assets/purify.min.js",
+      "characters": 22637,
+      "sha256": "40cff492b54353a55cdf9ffb369786539ffb7d54d25f97dd4a1e8975b309c35d"
+    },
+    {
+      "file": "public/assets/studio.css",
+      "characters": 26390,
+      "sha256": "c2dd6d1d56566050287954f04f16f534791956ba68b8f615bd0502b2d468b5bd"
+    },
+    {
+      "file": "public/assets/studio.js",
+      "characters": 19438,
+      "sha256": "ac42c3049851827d2b5a1b1be7c3b3b7f40edd3212c53dacae981aab7ea1b3c2"
+    },
+    {
+      "file": "private/sources/sike-brand-kit-and-video-system.md",
+      "characters": 32110,
+      "sha256": "5939cd8508e82eb11fb053370ac401b50fdc50802bd6f2f8bb2c05054adfbad9"
+    },
+    {
+      "file": "private/sources/sike-channel-niche-research.md",
+      "characters": 27260,
+      "sha256": "aa7c4aa8f572e6f16f7f8f99f312da5bd2b064ca7b3ba963cb7afe894d401ede"
+    },
+    {
+      "file": "private/sources/sike-launch-checklist.md",
+      "characters": 3699,
+      "sha256": "ff113077179e4c3a77553719966d2bae91dfdabb791dac39bf5da0706ef7c2ce"
+    },
+    {
+      "file": "private/sources/sike-launch-plan.md",
+      "characters": 46764,
+      "sha256": "724c45c5c3e8a14d23d21071325b92a12ed2805b691e93972d089af0cf300184"
+    },
+    {
+      "file": "private/sources/sike_tts.py",
+      "characters": 11100,
+      "sha256": "e00b82602e89620826132028ed73b9a5a1ddfb7f40a3b8fdcbc9c2f746fa4ae6"
+    }
+  ]
+}

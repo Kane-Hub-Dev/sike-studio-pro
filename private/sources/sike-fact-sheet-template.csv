@@ -1,0 +1,12 @@
+Row,Claim (one sentence),Number,Unit,Year of data,Source (publisher and title),Edition or publication date,Link,Page or table,Exact quoted text,Grade (A primary / B secondary / C weak),Estimate or modelled? (Y/N),Verified by me on the page (Y/N),Date checked,Conflicts with row,Used in script part,Shown on source card (Y/N),Notes
+F1,,,,,,,,,,,,,,,,,
+F2,,,,,,,,,,,,,,,,,
+F3,,,,,,,,,,,,,,,,,
+F4,,,,,,,,,,,,,,,,,
+F5,,,,,,,,,,,,,,,,,
+F6,,,,,,,,,,,,,,,,,
+F7,,,,,,,,,,,,,,,,,
+F8,,,,,,,,,,,,,,,,,
+F9,,,,,,,,,,,,,,,,,
+F10,,,,,,,,,,,,,,,,,
+EXAMPLE,Road freight from Mombasa to Kigali cost about 2.23 US dollars per container per km,2.23,USD per container per km,2018,NCTTCA Northern Corridor Transit Monitor,June 2018,https://www.ttcanc.org/wp-content/uploads/2026/07/The%20Northern%20Corridor%20Transit%20Monitor-%20June%202018.pdf,FILL IN,FILL IN,A,N,N,,,Hard Case,Y,Example only: figure came from a search snippet and is not yet verified on the page; replace with the newest edition

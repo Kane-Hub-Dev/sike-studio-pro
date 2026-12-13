@@ -1,0 +1,189 @@
+"""Executed acceptance suite; uses disposable on-disk SQLite and optional real PostgreSQL."""
+import os,sys,secrets,re,json,sqlite3,hashlib,email,uuid
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text,select
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from server import create_app,ph
+from config import Config,ROOT
+from database import import_legacy,backup_sqlite
+from models import User,Project,Task,Bookmark,Document,Block
+
+BACKENDS=['sqlite']+(['postgresql'] if os.getenv('SIKE_TEST_PG_URL') else [])
+@pytest.fixture(scope='module',params=BACKENDS)
+def platform(request,tmp_path_factory):
+ folder=tmp_path_factory.mktemp('platform-'+request.param);url='sqlite:///'+str(folder/'platform.sqlite3');pgdb=None
+ if request.param=='postgresql':
+  import psycopg
+  from psycopg import sql
+  base=os.environ['SIKE_TEST_PG_URL'];pgdb='sike_test_'+uuid.uuid4().hex[:14]
+  with psycopg.connect(base,autocommit=True) as connection:connection.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(pgdb)))
+  url='postgresql+psycopg://'+(base.rsplit('/',1)[0]+'/'+pgdb).split('://',1)[1]
+ cfg=Config(data_dir=folder,database_url=url,public_url='http://testserver',mail_backend='file')
+ app=create_app(cfg)
+ with TestClient(app) as client:
+  password=secrets.token_urlsafe(22);response=client.post('/api/setup',json={'email':'admin@example.com','password':password,'setup_key':(folder/'.setup-key').read_text()});assert response.status_code==200,response.text
+  csrf=response.json()['csrf'];yield app,client,{'X-CSRF-Token':csrf},cfg,password
+ app.state.engine.dispose()
+ if pgdb:
+  from psycopg import sql
+  with psycopg.connect(base,autocommit=True) as connection:
+   connection.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(pgdb)))
+
+def register_member(app,cfg):
+ client=TestClient(app);address='member-'+secrets.token_hex(5)+'@example.com';password=secrets.token_urlsafe(24)
+ r=client.post('/api/register',json={'email':address,'password':password,'display_name':'Test member'});assert r.status_code==200,r.text
+ assert client.post('/api/login',json={'email':address,'password':password}).status_code==403
+ token=mail_token(cfg,address,'verify')
+ assert client.post('/api/verify',json={'token':token}).status_code==200
+ assert client.post('/api/verify',json={'token':token}).status_code==400
+ response=client.post('/api/login',json={'email':address,'password':password});assert response.status_code==200,response.text
+ return client,{'X-CSRF-Token':response.json()['csrf']},address,password
+
+def mail_token(cfg,address,purpose):
+ for path in sorted((cfg.data_dir/'mail').glob('*.eml'),key=lambda p:p.stat().st_mtime,reverse=True):
+  message=email.message_from_bytes(path.read_bytes());body=message.get_payload(decode=True).decode()
+  if message['To']==address and '#'+purpose+'=' in body:return re.search('#'+purpose+r'=([^\s]+)',body)[1]
+ raise AssertionError('Expected verification/recovery email was not delivered to the development mail spool')
+
+def test_dynamic_publish_edit_and_visibility(platform):
+ app,c,h,cfg,_=platform
+ r=c.post('/api/admin/categories',headers=h,json={'name':'Systems '+secrets.token_hex(3)});assert r.status_code==200
+ cat=r.json()['id'];body={'kind':'idea','title':'An entirely new idea','body':'New editable content — not an original source.','status':'draft','category_id':cat,'visibility':'public'}
+ r=c.post('/api/admin/content',json=body,headers=h);assert r.status_code==200,r.text;ident=r.json()['id']
+ visitor=TestClient(app);assert visitor.get('/api/public/content/'+ident).status_code==404
+ body['status']='published';assert c.put('/api/admin/content/'+ident,json=body,headers=h).status_code==200
+ assert visitor.get('/api/public/content/'+ident).json()['body']==body['body']
+ body['title']='Updated live from the database';assert c.put('/api/admin/content/'+ident,json=body,headers=h).status_code==200
+ assert visitor.get('/api/public/content?q=Updated').json()['items'][0]['id']==ident
+ body['status']='archived';c.put('/api/admin/content/'+ident,json=body,headers=h);assert visitor.get('/api/public/content/'+ident).status_code==404
+ body.update(kind='prompt',status='draft',body='New prompt, punctuation preserved: [] {} !');r=c.post('/api/admin/content',json=body,headers=h);pid=r.json()['id'];body['body']+='\nSecond line.'
+ assert c.put('/api/admin/content/'+pid,json=body,headers=h).status_code==200
+ assert next(x for x in c.get('/api/admin/content?kind=prompt',headers=h).json()['items'] if x['id']==pid)['body']==body['body']
+ assert c.get('/api/admin').json()['draft']>=1
+ assert c.delete('/api/admin/content/'+pid,headers=h).status_code==200
+
+
+def test_member_verification_recovery_bookmarks_and_isolation(platform):
+ app,c,h,cfg,_=platform;member,mh,address,password=register_member(app,cfg)
+ me=member.get('/api/me').json();assert me['role']=='member' and me['verified']
+ assert member.get('/api/admin').status_code==403
+ assert member.get('/api/admin/users').status_code==403
+ assert member.get('/api/catalog').status_code==403
+ assert member.get('/api/download/brand').status_code==403
+ assert member.put('/api/profile',headers=mh,json={'display_name':'Attacker','bio':'','role':'admin'}).status_code==422
+ assert member.put('/api/admin/users/'+me['id'],headers=mh,json={'role':'admin','active':True}).status_code==403
+ assert member.put('/api/profile',headers=mh,json={'display_name':'Real member','bio':'Private profile'}).status_code==200
+ body={'kind':'prompt','title':'Public exact prompt','body':'First line.\nSecond line!','status':'published','visibility':'public'}
+ ident=c.post('/api/admin/content',json=body,headers=h).json()['id'];assert member.post('/api/bookmarks/'+ident,headers=mh).status_code==200
+ p=member.post('/api/projects',json={'title':'My private story','notes':'Do not expose','publish_date':'2027-01-03'},headers=mh);assert p.status_code==200;pident=p.json()['id']
+ other,oh,_,_=register_member(app,cfg);assert other.put('/api/projects/'+pident,headers=oh,json={'title':'Stolen'}).status_code==404
+ assert pident not in [x['id'] for x in other.get('/api/workspace').json()['projects']]
+ assert member.post('/api/tasks',headers=mh,json={'title':'Check a source'}).status_code==200
+ assert member.post('/api/logout',headers=mh).status_code==200;assert member.get('/api/workspace').status_code==401
+ response=member.post('/api/login',json={'email':address,'password':password});mh={'X-CSRF-Token':response.json()['csrf']}
+ assert member.get('/api/bookmarks').json()['items'][0]['id']==ident
+ assert any(x['id']==pident for x in member.get('/api/workspace').json()['projects'])
+ assert member.post('/api/forgot-password',json={'email':address}).status_code==200
+ token=mail_token(cfg,address,'reset');new=secrets.token_urlsafe(24)
+ assert member.post('/api/reset-password',json={'token':token,'password':new}).status_code==200
+ assert member.get('/api/me').status_code==401
+ assert member.post('/api/reset-password',json={'token':token,'password':new}).status_code==400
+ assert member.post('/api/login',json={'email':address,'password':password}).status_code==401
+ assert member.post('/api/login',json={'email':address,'password':new}).status_code==200
+ assert member.get('/api/me').json()['display_name']=='Real member'
+
+
+def test_authorization_csrf_and_user_management(platform):
+ app,c,h,cfg,_=platform;member,mh,address,_=register_member(app,cfg);ident=member.get('/api/me').json()['id']
+ assert c.post('/api/projects',json={'title':'No CSRF'}).status_code==403
+ assert c.post('/api/projects',headers={**h,'Origin':'https://evil.invalid'},json={'title':'Cross origin'}).status_code==403
+ assert c.put('/api/admin/users/'+ident,json={'role':'member','active':False},headers=h).status_code==200
+ assert member.get('/api/me').status_code in [401,403]
+ assert c.put('/api/admin/users/'+ident,json={'role':'member','active':True},headers=h).status_code==200
+ assert c.put('/api/admin/users/'+ident,json={'role':'admin','active':True},headers=h).status_code==200
+ adminid=c.get('/api/me').json()['id'];assert c.put('/api/admin/users/'+adminid,json={'role':'member','active':True},headers=h).status_code==400
+ assert c.get('/api/admin/users?q='+address).json()['items'][0]['role']=='admin'
+ assert c.get('/api/admin/users/'+ident+'/activity').status_code==200
+
+
+def test_originals_exact_order_copy_download_and_db_guards(platform):
+ app,c,h,cfg,_=platform;cat=c.get('/api/catalog').json();original=json.loads((ROOT/'private/catalog.json').read_text())
+ assert len(cat['sources'])==11 and len(cat['blocks'])==169
+ assert cat['blocks']==original['blocks']
+ assert [x['id'] for x in cat['sources'][:9]]==[x['id'] for x in original['sources']]
+ manifest=json.loads((ROOT/'source-integrity.json').read_text())
+ for source in cat['sources']:
+  response=c.get('/api/download/'+source['id']);assert response.status_code==200
+  assert hashlib.sha256(response.content).hexdigest()==manifest[source['file']]
+  assert response.content==(ROOT/'private/sources'/source['file']).read_bytes()
+ assert c.get('/api/vault/integrity').json()['valid']
+ assert c.get('/api/vault/search?q=SIKE').json()['total']>0
+ visitor=TestClient(app);assert visitor.get('/api/download/brand').status_code==401
+ assert visitor.get('/private/catalog.json').status_code==404
+ assert c.put('/api/vault/block/0',headers=h,json={'raw':'bad'}).status_code in [404,405]
+ with pytest.raises(Exception):
+  with app.state.engine.begin() as connection:connection.execute(text("UPDATE original_blocks SET raw='changed' WHERE id=0"))
+ with pytest.raises(Exception):
+  with app.state.engine.begin() as connection:connection.execute(text('DELETE FROM original_documents'))
+ if app.state.engine.dialect.name=='postgresql':
+  with pytest.raises(Exception):
+   with app.state.engine.begin() as connection:connection.execute(text('TRUNCATE original_blocks CASCADE'))
+ assert c.get('/api/vault/block/0').json()['raw']==original['blocks'][0]['raw']
+
+
+def test_restart_persistence_and_workspace_export(platform):
+ app,c,h,cfg,_=platform
+ p=c.post('/api/projects',headers=h,json={'title':'Survives a server restart','status':'Research','progress':35}).json()['id']
+ # Independent app factory/engine + lifespan against the same persistent database, not in-memory state.
+ with TestClient(create_app(cfg)) as restarted:
+  restarted.cookies.update(c.cookies);data=restarted.get('/api/workspace');assert data.status_code==200
+  assert any(x['id']==p and x['progress']==35 for x in data.json()['projects'])
+  exported=restarted.get('/api/export');assert exported.status_code==200;assert any(x['id']==p for x in exported.json()['projects'])
+ assert c.get('/healthz').json()['database']=='connected'
+
+
+def test_settings_categories_pagination_and_registration_protection(platform):
+ app,c,h,cfg,_=platform
+ settings=c.get('/api/admin/settings').json();original=dict(settings);settings['registration_enabled']=False
+ assert c.put('/api/admin/settings',json=settings,headers=h).status_code==200
+ visitor=TestClient(app);assert visitor.post('/api/register',json={'email':'closed@example.com','password':'long-test-password'}).status_code==403
+ c.put('/api/admin/settings',json=original,headers=h)
+ category=c.post('/api/admin/categories',json={'name':'Temporary '+secrets.token_hex(3)},headers=h).json()['id']
+ assert c.put('/api/admin/categories/'+category,json={'name':'Renamed '+secrets.token_hex(3)},headers=h).status_code==200
+ assert c.delete('/api/admin/categories/'+category,headers=h).status_code==200
+ assert visitor.get('/api/public/content?page=0').status_code==422
+ assert visitor.post('/api/register',json={'email':'invalid','password':'long-password-123','role':'admin'}).status_code==422
+ assert visitor.get('/api/public/settings').json()['registration_enabled']==original['registration_enabled']
+
+
+def test_legacy_migration_preserves_records(platform,tmp_path):
+ app,c,h,cfg,_=platform
+ path=tmp_path/'old.sqlite3';db=sqlite3.connect(path);password=ph.hash('Long-legacy-password')
+ db.executescript('CREATE TABLE users(id INTEGER PRIMARY KEY,email TEXT,password TEXT,created REAL);CREATE TABLE projects(id TEXT PRIMARY KEY,title TEXT,status TEXT,topic TEXT,publish_date TEXT,notes TEXT,created REAL,updated REAL);CREATE TABLE tasks(id TEXT PRIMARY KEY,title TEXT,done INTEGER,created REAL);CREATE TABLE pins(block INTEGER PRIMARY KEY);CREATE TABLE audit(id INTEGER,action TEXT,created REAL);')
+ address='legacy-'+secrets.token_hex(4)+'@example.com';pid=secrets.token_hex(12);tid=secrets.token_hex(12)
+ db.execute('INSERT INTO users VALUES(1,?,?,1)',(address,password));db.execute('INSERT INTO projects VALUES(?,?,?,?,?,?,?,?)',(pid,'Exact old project','Script','Original topic','2027-02-01','Original private notes, punctuation!',1,2));db.execute('INSERT INTO tasks VALUES(?,?,?,?)',(tid,'Exact old task',1,1));db.execute('INSERT INTO pins VALUES(0)');db.execute("INSERT INTO audit VALUES(1,'Old activity',1)");db.commit();db.close()
+ report=import_legacy(app.state.engine,path);assert report['projects']==1
+ import_legacy(app.state.engine,path)
+ with app.state.factory() as s:
+  owner=s.scalar(select(User).where(User.email==address));assert owner.role=='admin' and owner.password==password
+  project=s.get(Project,pid);assert project.notes=='Original private notes, punctuation!' and project.user_id==owner.id
+  assert s.get(Task,tid).done
+  assert s.scalar(select(Bookmark).where(Bookmark.user_id==owner.id,Bookmark.block_id==0))
+  assert len(s.scalars(select(Project).where(Project.id==pid)).all())==1
+ backup=backup_sqlite(path,tmp_path/'verified.sqlite3');check=sqlite3.connect(backup);assert check.execute('PRAGMA integrity_check').fetchone()[0]=='ok';check.close()
+
+
+def test_login_rate_limit_and_no_secret_leaks(platform):
+ app,c,h,cfg,_=platform
+ visitor=TestClient(app,client=('192.0.2.222',12345))
+ for _ in range(10):assert visitor.post('/api/login',json={'email':'absent@example.com','password':'wrong'}).status_code==401
+ assert visitor.post('/api/login',json={'email':'absent@example.com','password':'wrong'}).status_code==429
+ public=visitor.get('/api/public/settings').text
+ for secret in ['DATABASE_URL','SMTP_PASSWORD','setup_key','password','csrf']:assert secret not in public
+ response=c.get('/api/me');assert 'password' not in response.json();assert response.headers['cache-control']=='no-store'
+
+
+def test_production_configuration_fails_closed(tmp_path):
+ with pytest.raises(RuntimeError):create_app(Config(data_dir=tmp_path,database_url='sqlite:///'+str(tmp_path/'x.sqlite3'),production=True))
