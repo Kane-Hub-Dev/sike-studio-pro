@@ -1,0 +1,11 @@
+.env
+.git
+.venv
+__pycache__
+.pytest_cache
+*.sqlite3*
+*.db
+*.zip
+private/.setup-key
+private/mail
+private/backups

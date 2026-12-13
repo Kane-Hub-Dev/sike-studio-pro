@@ -1,0 +1,13 @@
+services:
+  studio:
+    build: .
+    ports:
+      - "8010:8010"
+    env_file: .env
+    environment:
+      SIKE_DATA_DIR: /data
+    volumes:
+      - studio-data:/data
+    restart: unless-stopped
+volumes:
+  studio-data:
