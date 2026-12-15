@@ -302,7 +302,9 @@ def create_app(config=None):
   from reminders import next_daily
   rows=s.execute(select(DailyReminder,Delivery).join(Delivery,DailyReminder.delivery_id==Delivery.id).order_by(DailyReminder.day.desc()).limit(30)).all()
   successful=next((r.day for r,d in rows if d.sent),None)
-  return {'scheduler_status':'unverified','mail_mode':cfg.mail_backend,'timezone':'Africa/Kigali','next_scheduled':next_daily().isoformat(),'last_successful_day':successful,'history':[{'day':r.day,'sent':d.sent,'attempts':d.attempts,'created':d.created} for r,d in rows]}
+  runs=list(s.scalars(select(SchedulerRun).where(SchedulerRun.job=='daily-reminder').order_by(SchedulerRun.started.desc()).limit(20)))
+  last_success=s.scalar(select(func.max(SchedulerRun.finished)).where(SchedulerRun.job=='daily-reminder',SchedulerRun.status=='success'))
+  return {'scheduler_status':'unverified','last_successful_execution':last_success,'executions':[{'started':r.started,'finished':r.finished,'status':r.status} for r in runs],'mail_mode':cfg.mail_backend,'timezone':'Africa/Kigali','next_scheduled':next_daily().isoformat(),'last_successful_day':successful,'history':[{'day':r.day,'sent':d.sent,'attempts':d.attempts,'created':d.created} for r,d in rows]}
  @app.post('/api/admin/daily-reminder/test')
  def test_reminder(bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
   from reminders import DESTINATION,SUBJECT,KIGALI,reminder_text
@@ -385,6 +387,11 @@ def create_app(config=None):
   n=s.get(Notification,ident)
   if not n or n.user_id!=u.id:raise HTTPException(404,'Notification not found')
   n.read=True;return {'ok':True}
+ @app.post('/api/notifications/{ident}/unread')
+ def unread_notification(ident:str,u=Depends(current),s=Depends(session_db)):
+  n=s.get(Notification,ident)
+  if not n or n.user_id!=u.id:raise HTTPException(404,'Notification not found')
+  n.read=False;return {'ok':True}
  # ORIGINAL SOURCE VAULT: no editing or deletion endpoints exist. Reads are admin-only.
  @app.get('/api/catalog')
  def catalog(u=Depends(admin),s=Depends(session_db)):

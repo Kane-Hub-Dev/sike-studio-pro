@@ -291,3 +291,41 @@ def test_workspace_upload_validation_isolation_and_idempotency(platform,monkeypa
  import uploads
  monkeypatch.setattr(uploads,'MAX_USER',1)
  assert member.post('/api/uploads?filename=quota.txt',content=b'large',headers={**mh,'Content-Type':'text/plain','Idempotency-Key':secrets.token_hex(16)}).status_code==413
+
+
+def test_daily_scheduler_execution_history(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from dataclasses import replace
+ from reminders import run_daily
+ from models import SchedulerRun
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>',reminder_owner_email='admin@example.com')
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config: (_ for _ in ()).throw(RuntimeError('secret must not be saved')))
+ with pytest.raises(RuntimeError):run_daily(app.state.engine,config,datetime(2041,1,1,4,tzinfo=timezone.utc))
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:None)
+ run_daily(app.state.engine,config,datetime(2041,1,1,4,tzinfo=timezone.utc))
+ with app.state.factory() as s:
+  runs=s.query(SchedulerRun).order_by(SchedulerRun.started).all()
+  assert [r.status for r in runs[-2:]]==['failed','success']
+  assert all(r.finished is not None for r in runs[-2:])
+ response=c.get('/api/admin/daily-reminder');assert response.status_code==200
+ assert response.json()['last_successful_execution'] is not None
+ assert response.json()['executions'][0]['status']=='success'
+ assert 'secret must not be saved' not in response.text
+
+
+def test_notification_read_unread_account_isolation(platform):
+ from models import Notification,Attempt
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:
+  s.query(Attempt).delete()
+  owner=s.scalar(select(User).where(User.email=='admin@example.com'))
+  n=Notification(user_id=owner.id,message='Private notification');s.add(n);s.flush();ident=n.id
+ member,mh,_,_=register_member(app,cfg)
+ assert member.post('/api/notifications/'+ident+'/read',headers=mh).status_code==404
+ assert member.post('/api/notifications/'+ident+'/unread',headers=mh).status_code==404
+ assert c.post('/api/notifications/'+ident+'/read',headers=h).status_code==200
+ assert next(n for n in c.get('/api/notifications').json() if n['id']==ident)['read']
+ assert c.post('/api/notifications/'+ident+'/unread',headers=h).status_code==200
+ assert not next(n for n in c.get('/api/notifications').json() if n['id']==ident)['read']

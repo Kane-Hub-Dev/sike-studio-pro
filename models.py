@@ -171,3 +171,11 @@ class WorkspaceUpload(Base):
  request_key:Mapped[str]=mapped_column(String(80))
  created:Mapped[float]=mapped_column(Float,default=time.time)
  __table_args__=(UniqueConstraint('user_id','request_key',name='uq_workspace_upload_request'),)
+
+class SchedulerRun(Base):
+ __tablename__='scheduler_runs'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ job:Mapped[str]=mapped_column(String(40))
+ started:Mapped[float]=mapped_column(Float,default=time.time,index=True)
+ finished:Mapped[float|None]=mapped_column(Float,nullable=True)
+ status:Mapped[str]=mapped_column(String(20),default='running')

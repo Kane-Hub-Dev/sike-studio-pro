@@ -17,7 +17,7 @@ def test_upgrade_existing_vault_to_agenda_schema(tmp_path):
         command.upgrade(cfg,'0002_vault_guards')
     seed(engine)
     migrate(engine)
-    assert {'agenda_items','daily_reminders'}.issubset(inspect(engine).get_table_names())
+    assert {'agenda_items','daily_reminders','workspace_uploads','scheduler_runs'}.issubset(inspect(engine).get_table_names())
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(Block))==169
         assert connection.scalar(select(func.count()).select_from(Document))==11

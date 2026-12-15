@@ -1,9 +1,10 @@
 """Persistent daily reminder; invoked by an external scheduler, never an in-process timer."""
 from datetime import datetime, time, timedelta
+import time as clock
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
-from models import AgendaItem, DailyReminder, Delivery, Task, User
+from models import AgendaItem, DailyReminder, Delivery, Task, User, SchedulerRun
 from mailer import flush_mail
 
 KIGALI = ZoneInfo('Africa/Kigali')
@@ -59,7 +60,7 @@ def queue_daily(engine, now=None, owner_email=None):
     return True
 
 
-def run_daily(engine, config, now=None):
+def _run_daily(engine, config, now=None):
     now = (now or datetime.now(KIGALI)).astimezone(KIGALI)
     queued = queue_daily(engine, now, config.reminder_owner_email)
     # Only retry today's item. Resend idempotency keys expire; old uncertain
@@ -73,6 +74,28 @@ def run_daily(engine, config, now=None):
             if not delivery or not delivery.sent:
                 raise RuntimeError('Daily reminder was not accepted by the mail service; inspect the outbox.')
     return queued
+
+
+def run_daily(engine, config, now=None):
+    """Record an invocation, including failed and interrupted executions.
+
+    A record left running may mean the worker stopped; it is not a success.
+    Failure details are deliberately generic to avoid leaking credentials.
+    """
+    factory=sessionmaker(engine, expire_on_commit=False)
+    with factory.begin() as session:
+        run=SchedulerRun(job='daily-reminder',started=clock.time(),status='running')
+        session.add(run);session.flush();run_id=run.id
+    status='failed'
+    try:
+        result=_run_daily(engine,config,now)
+        status='success'
+        return result
+    finally:
+        with factory.begin() as session:
+            record=session.get(SchedulerRun,run_id)
+            if record:
+                record.finished=clock.time();record.status=status
 
 
 def next_daily(now=None):
