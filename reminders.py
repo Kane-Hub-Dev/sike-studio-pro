@@ -4,7 +4,7 @@ import time as clock
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
-from models import AgendaItem, DailyReminder, Delivery, Task, User, SchedulerRun
+from models import AgendaItem, DailyReminder, Delivery, Task, User, SchedulerRun, Notification
 from mailer import flush_mail
 
 KIGALI = ZoneInfo('Africa/Kigali')
@@ -57,6 +57,7 @@ def queue_daily(engine, now=None, owner_email=None):
         session.add(Delivery(id=ident, recipient=DESTINATION, subject=SUBJECT, body=reminder_text(session,now,owner.id)))
         session.flush()
         session.add(DailyReminder(day=day, delivery_id=ident))
+        session.add(Notification(user_id=owner.id,message='Daily work digest queued for '+day+' (Africa/Kigali).'))
     return True
 
 
@@ -102,3 +103,37 @@ def next_daily(now=None):
     now=(now or datetime.now(KIGALI)).astimezone(KIGALI)
     target=datetime.combine(now.date(),time(6),KIGALI)
     return target if now < target else target+timedelta(days=1)
+
+
+def run_upload_retries(engine, config, now=None):
+    """Retry recent upload emails from an external, independently scheduled worker.
+
+    Resend's idempotency keys are time-limited. Never automatically retry an
+    old or uncertain upload delivery beyond our conservative 20-hour window.
+    SMTP has no equivalent idempotency guarantee and is intentionally excluded.
+    """
+    if config.mail_backend != 'resend':
+        raise ValueError('Automatic upload retries require Resend idempotency.')
+    factory=sessionmaker(engine, expire_on_commit=False)
+    timestamp=clock.time() if now is None else now.timestamp()
+    with factory.begin() as session:
+        run=SchedulerRun(job='upload-retry',started=clock.time(),status='running')
+        session.add(run);session.flush();run_id=run.id
+    status='failed'
+    try:
+        with factory() as session:
+            ids=list(session.scalars(select(Delivery.id).where(
+                Delivery.id.like('upload-%'),Delivery.sent==False,
+                Delivery.attempts<10,Delivery.created>=timestamp-20*3600,
+                Delivery.created<=timestamp).order_by(Delivery.created).limit(50)))
+        for ident in ids:
+            flush_mail(factory,config,delivery_id=ident)
+        with factory() as session:
+            pending=session.scalar(select(Delivery.id).where(Delivery.id.in_(ids),Delivery.sent==False).limit(1)) if ids else None
+            if pending:raise RuntimeError('One or more upload deliveries failed; inspect the outbox.')
+        status='success'
+        return len(ids)
+    finally:
+        with factory.begin() as session:
+            run=session.get(SchedulerRun,run_id)
+            if run:run.finished=clock.time();run.status=status

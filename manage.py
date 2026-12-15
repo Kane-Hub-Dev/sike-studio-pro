@@ -3,7 +3,7 @@ import argparse,os,sqlite3,subprocess
 from pathlib import Path
 from sqlalchemy.engine import make_url
 from config import Config
-p=argparse.ArgumentParser();p.add_argument('action',choices=['setup-key','backup','restore','verify-sources','migrate','daily-reminder']);p.add_argument('--output');p.add_argument('--input');p.add_argument('--confirm',action='store_true');a=p.parse_args();c=Config.env();url=make_url(c.database_url)
+p=argparse.ArgumentParser();p.add_argument('action',choices=['setup-key','backup','restore','verify-sources','migrate','daily-reminder','upload-retry']);p.add_argument('--output');p.add_argument('--input');p.add_argument('--confirm',action='store_true');a=p.parse_args();c=Config.env();url=make_url(c.database_url)
 def backup(destination):
  target=Path(destination).resolve()
  if target.exists():raise SystemExit('Refusing to overwrite existing backup.')
@@ -26,16 +26,20 @@ elif a.action=='restore':
  src=sqlite3.connect('file:'+str(source)+'?mode=ro',uri=True)
  if src.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise SystemExit('Invalid backup.')
  backup(a.output);dst=sqlite3.connect(target);src.backup(dst);src.close();dst.close();print('Restored. Restart to validate source hashes and migrations.')
-elif a.action=='daily-reminder':
+elif a.action in ('daily-reminder','upload-retry'):
  from database import engine_for
- from reminders import run_daily
+ from reminders import run_daily,run_upload_retries
  c.validate()
  if c.production and (url.get_backend_name()!='postgresql' or c.mail_backend!='resend'):
   raise SystemExit('Production scheduled delivery requires PostgreSQL and Resend.')
  engine=engine_for(c.database_url)
  try:
-  queued=run_daily(engine,c)
-  print('Daily reminder queued.' if queued else 'No new daily reminder due; pending outbox retried.')
+  if a.action=='daily-reminder':
+   queued=run_daily(engine,c)
+   print('Daily reminder queued.' if queued else 'No new daily reminder due; pending outbox retried.')
+  else:
+   count=run_upload_retries(engine,c)
+   print('Eligible upload deliveries processed:',count)
  finally:engine.dispose()
 elif a.action=='setup-key':
  key=c.setup_key or ((c.data_dir/'.setup-key').read_text().strip() if (c.data_dir/'.setup-key').exists() else '')

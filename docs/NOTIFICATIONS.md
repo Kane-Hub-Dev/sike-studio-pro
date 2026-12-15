@@ -7,6 +7,7 @@ The repository contains an **inactive-by-default** external scheduling workflow.
 - Per-account agenda records: title, description, scheduled local time, deadline, priority, status, related project and notes. API access and project associations are scoped to the signed-in account. Dates use `Africa/Kigali` local time.
 - A daily digest for the configured **single active verified administrator's** agenda and unfinished existing tasks. It is addressed server-side to the requested notification recipient. Even an empty agenda produces a reminder; it does not invent tasks.
 - The job creates one persistent record per Kigali day. PostgreSQL advisory locking and the date primary key prevent duplicate daily records. The outbox holds the delivery state and attempts; Resend receives the stable outbox ID as its idempotency key. Sent means the provider accepted the request, not that the inbox delivered it. A test button is restricted to administrators and queues a separate `[TEST]` message.
+- A daily digest notification is created for the configured owner in the same transaction as the daily outbox entry. It says queued, not delivered.
 - A scheduler run before 06:00 Kigali does not create or send today's digest. Runs after 06:00 queue once and retry only that day's pending message. An old delivery with uncertain status is **not** retried automatically the next day, because provider idempotency guarantees are time-limited.
 
 ## Enable external scheduling only after review
@@ -23,6 +24,12 @@ Set these GitHub Actions **secrets**, not repository code or logs:
 The workflow supplies the remaining non-secret production settings. Apply migrations and test on staging before touching production; application startup runs migrations. The scheduled command does **not** run migrations and needs the existing schema: `python manage.py daily-reminder`. Production execution rejects non-PostgreSQL and non-Resend configuration. The existing resend sender uses the stored delivery ID as the provider idempotency key. A second run safely checks the same day, but external provider failures, long outages, GitHub scheduling delay, or an unavailable database still need operational monitoring and manual review. A successful HTTP API response is not proof of inbox delivery.
 
 In the administrator agenda screen, the test button queues an email using the current administrator's agenda and the configured mail backend; it does not activate scheduling. Check the actual external inbox and provider logs. Do not enable the workflow merely to test; use controlled staging and the manual workflow action after configuring its secrets. The development file-mail backend is a simulation, not Resend delivery.
+
+## Background retry for upload mail
+
+The separately invoked `python manage.py upload-retry` command retries pending upload outbox entries, without a browser session, using the existing stable Resend idempotency key. The companion `.github/workflows/upload-retry.yml` is disabled unless `SIKE_UPLOAD_RETRY_ENABLED` is explicitly set to `true`; it uses the same database and Resend secrets as the daily workflow. Its 15-minute GitHub schedule is only a target and runs from the default branch. It is not active or verified by this draft. Configure it only after staging and destination-inbox verification; monitor its failures independently.
+
+Retries are restricted to Resend, fewer than ten attempts, and the first 20 hours after creation. Older or exhausted uncertain items are left for manual investigation, because provider idempotency keys expire. The command records execution status, not inbox delivery. A crash between provider acceptance and local commit is mitigated, not eliminated, by provider idempotency. No automatic retries are promised for SMTP, old messages or a prolonged scheduler outage. Do not turn on production scheduling before full end-to-end staging validation.
 
 ## Workspace uploads and email
 

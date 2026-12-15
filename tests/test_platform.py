@@ -197,7 +197,7 @@ def test_production_configuration_fails_closed(tmp_path):
 def test_agenda_and_daily_reminder(platform):
  from datetime import datetime, timezone
  from reminders import KIGALI, DESTINATION, SUBJECT, queue_daily, run_daily, next_daily
- from models import AgendaItem,DailyReminder,Delivery
+ from models import AgendaItem,DailyReminder,Delivery,Notification
  app,c,h,cfg,_=platform
  from models import Attempt
  with app.state.factory.begin() as session:session.query(Attempt).delete()
@@ -220,6 +220,9 @@ def test_agenda_and_daily_reminder(platform):
   record=s.get(DailyReminder,'2040-01-05');mail=s.get(Delivery,record.delivery_id)
   assert mail.recipient==DESTINATION and mail.subject==SUBJECT and 'Prepare release' in mail.body and '2040-01-05 09:00' in mail.body
   assert len(s.query(DailyReminder).filter_by(day='2040-01-05').all())==1
+  owner=s.scalar(select(User).where(User.email=='admin@example.com'))
+  notices=s.query(Notification).filter_by(user_id=owner.id,message='Daily work digest queued for 2040-01-05 (Africa/Kigali).').all()
+  assert len(notices)==1
  assert not run_daily(app.state.engine,cfg,at_six)
  with app.state.factory() as s:
   assert s.get(Delivery,'sike-daily-2040-01-05').sent
@@ -329,3 +332,31 @@ def test_notification_read_unread_account_isolation(platform):
  assert next(n for n in c.get('/api/notifications').json() if n['id']==ident)['read']
  assert c.post('/api/notifications/'+ident+'/unread',headers=h).status_code==200
  assert not next(n for n in c.get('/api/notifications').json() if n['id']==ident)['read']
+
+
+def test_upload_retry_background_safety(platform,monkeypatch):
+ from datetime import datetime,timezone,timedelta
+ from dataclasses import replace
+ import mailer
+ from reminders import run_upload_retries
+ from models import Delivery,SchedulerRun
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ now=datetime.now(timezone.utc);recent='upload-retry-'+secrets.token_hex(12);old='upload-old-'+secrets.token_hex(12)
+ with app.state.factory.begin() as s:
+  s.add_all([Delivery(id=recent,recipient='private@example.com',subject='test',body='content',created=(now-timedelta(hours=1)).timestamp()),Delivery(id=old,recipient='private@example.com',subject='test',body='content',created=(now-timedelta(hours=21)).timestamp())])
+ calls=[]
+ def fail(item,config):
+  calls.append(item.id);raise RuntimeError('simulated failure')
+ monkeypatch.setattr(mailer,'_send_resend',fail)
+ with pytest.raises(RuntimeError):run_upload_retries(app.state.engine,config,now)
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ assert run_upload_retries(app.state.engine,config,now)>=1
+ run_upload_retries(app.state.engine,config,now)
+ assert calls.count(recent)==2 and old not in calls
+ with app.state.factory() as s:
+  assert s.get(Delivery,recent).sent and s.get(Delivery,recent).attempts==2
+  assert not s.get(Delivery,old).sent and s.get(Delivery,old).attempts==0
+  runs=s.query(SchedulerRun).filter_by(job='upload-retry').order_by(SchedulerRun.started).all()
+  assert [x.status for x in runs[-3:]]==['failed','success','success']
+ with pytest.raises(ValueError):run_upload_retries(app.state.engine,cfg,now)
