@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from datetime import date
 from fastapi import FastAPI,Request,HTTPException,Depends,BackgroundTasks,Query
-from fastapi.responses import FileResponse,JSONResponse,Response
+from fastapi.responses import FileResponse,JSONResponse,Response,RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel,ConfigDict,Field,EmailStr
@@ -141,9 +141,23 @@ def create_app(config=None):
   if request.method not in ['GET','HEAD','OPTIONS'] and origin:
    expected=urlparse(cfg.public_url).netloc
    if origin not in [cfg.public_url] and (cfg.production or urlparse(origin).netloc!=request.headers.get('host')):return JSONResponse({'detail':'Cross-origin writes denied'},403)
-  try:r=await call_next(request)
-  except Exception:
-   log.exception('Unhandled application error (request body not logged)');r=JSONResponse({'detail':'An internal error occurred. Please retry.'},500)
+  # Redirect browser document navigation only; never replay writes or protected API/download requests.
+  host=request.headers.get('host','').lower()
+  mode=request.headers.get('sec-fetch-mode','').lower()
+  html_navigation=mode=='navigate' or (not mode and 'text/html' in request.headers.get('accept','').lower())
+  path=request.scope.get('path','')
+  if (cfg.render_host and host in (cfg.render_host,cfg.render_host+':443')
+      and request.method in ('GET','HEAD') and html_navigation
+      and path!='/healthz' and path!='/api' and not path.startswith('/api/')
+      and path not in ('/sw.js','/canonical.js') and not path.startswith('/assets/')):
+   raw_path=request.scope.get('raw_path',path.encode('utf-8')).decode('latin-1')
+   query=request.scope.get('query_string',b'').decode('latin-1')
+   target=cfg.public_url+raw_path+('?' + query if query else '')
+   r=RedirectResponse(target,status_code=308,headers={'Cache-Control':'private, no-store'})
+  else:
+   try:r=await call_next(request)
+   except Exception:
+    log.exception('Unhandled application error (request body not logged)');r=JSONResponse({'detail':'An internal error occurred. Please retry.'},500)
   r.headers.update({'X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','Permissions-Policy':'camera=(), microphone=(), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'"})
   if cfg.production:r.headers['Strict-Transport-Security']='max-age=31536000';r.headers['X-Frame-Options']='DENY';r.headers['Content-Security-Policy']+="; frame-ancestors 'none'"
   if request.url.path.startswith('/api/'):r.headers['Cache-Control']='no-store'
@@ -156,6 +170,16 @@ def create_app(config=None):
  @app.get('/app')
  @app.get('/admin')
  def index():return FileResponse(ROOT/'public/index.html')
+ @app.get('/canonical.js', include_in_schema=False)
+ def canonical_script():
+  # An older service worker can follow a redirect internally without changing the
+  # browser URL. Check again before the rest of the application can initialize.
+  if not cfg.render_host:return Response('',media_type='application/javascript',headers={'Cache-Control':'no-store'})
+  script=('if(location.hostname.toLowerCase()==='+json.dumps(cfg.render_host)+')'
+          '{window.stop();location.replace('+json.dumps(cfg.public_url)+'+location.pathname+location.search+location.hash);}')
+  return Response(script,media_type='application/javascript',headers={'Cache-Control':'no-store'})
+ @app.get('/sw.js', include_in_schema=False)
+ def service_worker():return FileResponse(ROOT/'public/sw.js', media_type='application/javascript', headers={'Cache-Control':'no-cache'})
  app.mount('/assets',StaticFiles(directory=ROOT/'public/assets'),name='assets')
  @app.get('/healthz')
  def health():
