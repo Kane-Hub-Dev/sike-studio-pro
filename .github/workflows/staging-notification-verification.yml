@@ -1,0 +1,30 @@
+name: SIKE isolated staging notification verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sike-staging-notification-verification
+  cancel-in-progress: false
+jobs:
+  staging:
+    environment:
+      name: sike-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements-dev.txt
+      - name: Verify isolated database and send synthetic staging messages
+        env:
+          SIKE_STAGING_DATABASE_URL: ${{ secrets.SIKE_STAGING_DATABASE_URL }}
+          SIKE_STAGING_DATABASE_MARKER: ${{ secrets.SIKE_STAGING_DATABASE_MARKER }}
+          SIKE_STAGING_RESEND_API_KEY: ${{ secrets.SIKE_STAGING_RESEND_API_KEY }}
+          SIKE_STAGING_RESEND_FROM: ${{ secrets.SIKE_STAGING_RESEND_FROM }}
+          SIKE_STAGING_DATABASE_HOST: ${{ vars.SIKE_STAGING_DATABASE_HOST }}
+          SIKE_STAGING_SAFETY_ACK: ${{ vars.SIKE_STAGING_SAFETY_ACK }}
+          SIKE_STAGING_DESTINATION_ACK: ${{ vars.SIKE_STAGING_DESTINATION_ACK }}
+        run: python scripts/staging_notification_verification.py
