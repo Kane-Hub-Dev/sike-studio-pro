@@ -2,9 +2,9 @@
 from datetime import datetime, time, timedelta
 import time as clock
 from zoneinfo import ZoneInfo
-from sqlalchemy import select, text
+from sqlalchemy import select, text, or_
 from sqlalchemy.orm import sessionmaker
-from models import AgendaItem, DailyReminder, Delivery, Task, User, SchedulerRun, Notification
+from models import AgendaItem, DailyReminder, Delivery, Task, User, SchedulerRun, Notification, NotificationPreference
 from mailer import flush_mail
 
 KIGALI = ZoneInfo('Africa/Kigali')
@@ -57,7 +57,9 @@ def queue_daily(engine, now=None, owner_email=None):
         session.add(Delivery(id=ident, recipient=DESTINATION, subject=SUBJECT, body=reminder_text(session,now,owner.id)))
         session.flush()
         session.add(DailyReminder(day=day, delivery_id=ident))
-        session.add(Notification(user_id=owner.id,message='Daily work digest queued for '+day+' (Africa/Kigali).',delivery_id=ident))
+        pref=session.get(NotificationPreference,owner.id)
+        if not pref or pref.daily_in_app:
+            session.add(Notification(user_id=owner.id,message='Daily work digest queued for '+day+' (Africa/Kigali).',delivery_id=ident))
     return True
 
 
@@ -129,7 +131,7 @@ def run_upload_retries(engine, config, now=None):
         for ident in ids:
             flush_mail(factory,config,delivery_id=ident)
         with factory() as session:
-            pending=session.scalar(select(Delivery.id).where(Delivery.id.in_(ids),Delivery.sent==False).limit(1)) if ids else None
+            pending=session.scalar(select(Delivery.id).where(Delivery.id.in_(ids),Delivery.sent==False,or_(Delivery.lease_until==None,Delivery.lease_until<clock.time())).limit(1)) if ids else None
             if pending:raise RuntimeError('One or more upload deliveries failed; inspect the outbox.')
         status='success'
         return len(ids)

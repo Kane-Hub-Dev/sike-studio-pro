@@ -5,7 +5,7 @@ import secrets
 from datetime import datetime,timedelta
 from sqlalchemy import select,text,or_
 from sqlalchemy.orm import sessionmaker
-from models import AgendaItem,Task,User,Notification,ItemReminderHistory,SchedulerRun,Delivery,NotificationPreference
+from models import AgendaItem,Task,User,Notification,ItemReminderHistory,SchedulerRun,Delivery,NotificationPreference,DeliveryAttempt
 from reminders import KIGALI,DESTINATION
 
 
@@ -28,6 +28,8 @@ def cancel_invalid(session, item, kind, deleted=False):
         current=getattr(item,'scheduled_at' if history.event_type=='scheduled' else 'deadline')
         if inactive or current!=history.event_at or item.reminder_minutes!=history.reminder_minutes:
             history.cancelled=True
+            stamp=time.time()
+            session.add(DeliveryAttempt(delivery_id=delivery.id,started=stamp,finished=stamp,status='cancellation_requested',backend='none',attempt_number=None))
 
 
 def recipient_for(owner):
@@ -43,7 +45,7 @@ def eligible(session,history,delivery):
     if (history.item_type=='agenda' and item.status not in ('open','in_progress')) or (history.item_type=='task' and item.done):return False
     if item.reminder_minutes!=history.reminder_minutes or getattr(item,'scheduled_at' if history.event_type=='scheduled' else 'deadline')!=history.event_at:return False
     pref=session.get(NotificationPreference,owner.id)
-    if pref and not pref.item_email:return False
+    if pref and not getattr(pref,history.item_type+'_email'):return False
     # Never change a previously attempted payload under the same provider key.
     return recipient_for(owner)==delivery.recipient
 
@@ -99,9 +101,11 @@ def run_item_reminders(engine, config, now=None, only_delivery_id=None):
                 for history,delivery in s.execute(query.order_by(Delivery.created)).all():
                     if history.id in seen or not eligible(s,history,delivery):continue
                     history.lease_token=token;history.lease_until=lease_now+120
-                    delivery.attempts+=1;claimed=(history.id,delivery);seen.add(history.id);break
+                    delivery.attempts+=1
+                    attempt=DeliveryAttempt(delivery_id=delivery.id,started=lease_now,status='started',backend='resend',attempt_number=delivery.attempts)
+                    s.add(attempt);s.flush();claimed=(history.id,delivery,attempt.id);seen.add(history.id);break
             if not claimed:break
-            history_id,delivery=claimed
+            history_id,delivery,attempt_id=claimed
             # A cancellation between claim and this check prevents the request.
             # Once a request starts, the provider may accept it even if the user
             # completes the item concurrently; an HTTP request cannot be recalled.
@@ -111,8 +115,11 @@ def run_item_reminders(engine, config, now=None, only_delivery_id=None):
                 ready=bool(history and current and history.lease_token==token and
                            history.lease_until>time.time() and not current.sent and
                            not history.cancelled and eligible(s,history,current))
-                if not ready and history and history.lease_token==token:
-                    history.lease_token=None;history.lease_until=None
+                if not ready:
+                    attempt=s.get(DeliveryAttempt,attempt_id)
+                    if attempt:attempt.finished=time.time();attempt.status='not_sent'
+                    if history and history.lease_token==token:
+                        history.lease_token=None;history.lease_until=None
             if not ready:continue
             accepted=False
             try:
@@ -122,6 +129,8 @@ def run_item_reminders(engine, config, now=None, only_delivery_id=None):
             with factory.begin() as s:
                 lock_items(s)
                 history=s.get(ItemReminderHistory,history_id);current=s.get(Delivery,delivery.id)
+                attempt=s.get(DeliveryAttempt,attempt_id)
+                if attempt:attempt.finished=time.time();attempt.status='provider_accepted' if accepted else 'failed'
                 if accepted and current:
                     current.sent=True;current.processed_backend='resend';current.body='[Accepted by provider]'
                 if history and history.lease_token==token:

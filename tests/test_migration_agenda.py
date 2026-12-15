@@ -46,3 +46,22 @@ def test_upgrade_leases_preserves_attempted_recipient(tmp_path):
         assert {'lease_token','lease_until'}.issubset({col['name'] for col in inspect(c).get_columns('item_reminder_history')})
         assert c.scalar(select(func.count()).select_from(Block))==169
     engine.dispose()
+
+
+def test_existing_item_preference_migrates_to_both_types(tmp_path):
+    from sqlalchemy import text
+    engine=engine_for('sqlite:///'+str(tmp_path/'preference-upgrade.sqlite3'))
+    cfg=Config('alembic.ini');cfg.set_main_option('script_location',str(Path('migrations').resolve()))
+    with engine.begin() as c:
+        cfg.attributes['connection']=c;command.upgrade(cfg,'0007_reminder_leases')
+    seed(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO platform_users(id,email,password,role,verified,active,created,updated) VALUES ('a','a@example.com','hash','admin',1,1,1,1)"))
+        c.execute(text("INSERT INTO notification_preferences(user_id,item_email) VALUES ('a',0)"))
+    migrate(engine)
+    with engine.connect() as c:
+        row=c.execute(text("SELECT item_email,agenda_email,task_email,upload_in_app,daily_in_app FROM notification_preferences WHERE user_id='a'" )).one()
+        assert tuple(row)==(0,0,0,1,1)
+        assert 'delivery_attempts' in inspect(c).get_table_names()
+        assert c.scalar(select(func.count()).select_from(Block))==169
+    engine.dispose()

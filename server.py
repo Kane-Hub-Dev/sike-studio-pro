@@ -62,7 +62,11 @@ class ContentInput(Input):
  status:str='draft'
  visibility:str='public'
 class NotificationPreferencesInput(Input):
- item_email:bool
+ item_email:bool|None=None
+ upload_in_app:bool|None=None
+ daily_in_app:bool|None=None
+ agenda_email:bool|None=None
+ task_email:bool|None=None
 class CategoryInput(Input):name:str=Field(min_length=1,max_length=100)
 class ProfileInput(Input):
  display_name:str=Field(max_length=120)
@@ -372,7 +376,9 @@ def create_app(config=None):
   body='A file was uploaded.\n\nFile: '+name+'\nType: '+media+'\nTime (UTC): '+datetime.fromtimestamp(item.created,timezone.utc).isoformat()+'\nUploader: '+u.email+'\nProject: '+(project.title if project else 'None')+'\n\nSign in to view: '+link+'\n'
   delivery_id='upload-'+item.id
   s.add(Delivery(id=delivery_id,recipient=DESTINATION,subject='SIKE STUDIO: file uploaded',body=body));s.flush()
-  for ident in recipients:s.add(Notification(user_id=ident,message=message,delivery_id=delivery_id))
+  for ident in recipients:
+   pref=s.get(NotificationPreference,ident)
+   if not pref or pref.upload_in_app:s.add(Notification(user_id=ident,message=message,delivery_id=delivery_id))
   audit(s,u,'Workspace file uploaded');s.commit()
   bg.add_task(flush_mail,Factory,cfg,delivery_id)
   return upload_dict(item)
@@ -393,13 +399,17 @@ def create_app(config=None):
   return Response(preview,media_type='image/png',headers={'Content-Disposition':'inline; filename="preview.png"','Cache-Control':'no-store'})
  @app.get('/api/notification-preferences')
  def notification_preferences(u=Depends(current),s=Depends(session_db)):
-  pref=s.get(NotificationPreference,u.id);return {'item_email':pref.item_email if pref else True}
+  pref=s.get(NotificationPreference,u.id);return {key:getattr(pref,key) if pref else True for key in ('item_email','upload_in_app','daily_in_app','agenda_email','task_email')}
  @app.put('/api/notification-preferences')
  def update_notification_preferences(body:NotificationPreferencesInput,u=Depends(current),s=Depends(session_db)):
   from item_reminders import lock_items
   lock_items(s);pref=s.get(NotificationPreference,u.id)
   if not pref:pref=NotificationPreference(user_id=u.id);s.add(pref)
-  pref.item_email=body.item_email;return {'item_email':pref.item_email}
+  values=body.model_dump(exclude_none=True)
+  if 'item_email' in values:pref.item_email=values['item_email'];pref.agenda_email=values['item_email'];pref.task_email=values['item_email']
+  for key in ('upload_in_app','daily_in_app','agenda_email','task_email'):
+   if key in values:setattr(pref,key,values[key])
+  return {key:getattr(pref,key) for key in ('item_email','upload_in_app','daily_in_app','agenda_email','task_email')}
  @app.get('/api/notifications')
  def notifications(page:int=Query(1,ge=1,le=10000),u=Depends(current),s=Depends(session_db)):
   result=[]
@@ -412,15 +422,24 @@ def create_app(config=None):
     active=bool(not history.cancelled and source and source.user_id==u.id and (source.status in ('open','in_progress') if history.item_type=='agenda' else not source.done) and source.reminder_minutes==history.reminder_minutes and getattr(source,'scheduled_at' if history.event_type=='scheduled' else 'deadline')==history.event_at)
     from item_reminders import recipient_for
     pref=s.get(NotificationPreference,u.id)
-    status=('provider_accepted' if delivery.sent else ('cancelled_or_in_flight' if not active and history.lease_token else ('cancelled' if not active else ('in_flight' if history.lease_token else ('review_required' if delivery.recipient!=recipient_for(u) else ('muted' if pref and not pref.item_email else ('failed' if delivery.attempts else 'queued')))))))
+    status=('provider_accepted' if delivery.sent else ('cancelled_or_in_flight' if not active and history.lease_token else ('cancelled' if not active else ('in_flight' if history.lease_token else ('review_required' if delivery.recipient!=recipient_for(u) else ('muted' if pref and not getattr(pref,history.item_type+'_email') else ('failed' if delivery.attempts else 'queued')))))))
     state={'status':status,'attempts':delivery.attempts,'id':delivery.id,'retryable':bool(u.role=='admin' and cfg.mail_backend=='resend' and status=='failed' and delivery.attempts<10 and delivery.created>=time.time()-20*3600),'kind':'item'}
    elif delivery:
-    status=('provider_accepted' if delivery.processed_backend=='resend' else 'processed_'+delivery.processed_backend if delivery.sent and delivery.processed_backend else 'processed_unverified' if delivery.sent else 'failed' if delivery.attempts else 'queued')
+    status=('provider_accepted' if delivery.processed_backend=='resend' else 'processed_'+delivery.processed_backend if delivery.sent and delivery.processed_backend else 'processed_unverified' if delivery.sent else 'in_flight' if delivery.lease_until and delivery.lease_until>time.time() else 'failed' if delivery.attempts else 'queued')
     from reminders import KIGALI
     eligible_kind=delivery.id.startswith('upload-') or delivery.id=='sike-daily-'+datetime.now(KIGALI).date().isoformat()
     state={'status':status,'attempts':delivery.attempts,'id':delivery.id,'retryable':bool(u.role=='admin' and cfg.mail_backend=='resend' and status=='failed' and delivery.attempts<10 and delivery.created>=time.time()-20*3600 and eligible_kind),'kind':'other'}
    result.append({'id':n.id,'message':n.message,'read':n.read,'created':n.created,'delivery':state})
   return result
+ @app.get('/api/notifications/{ident}/delivery-history')
+ def notification_delivery_history(ident:str,u=Depends(current),s=Depends(session_db)):
+  note=s.get(Notification,ident)
+  if not note or note.user_id!=u.id:raise HTTPException(404,'Notification not found')
+  if not note.delivery_id:
+   return {'available':False,'reason':'No delivery link was recorded for this notification; past delivery cannot be reconstructed.','events':[]}
+  events=s.scalars(select(DeliveryAttempt).where(DeliveryAttempt.delivery_id==note.delivery_id).order_by(DeliveryAttempt.started.desc()).limit(100))
+  rows=[{'started':x.started,'finished':x.finished,'status':x.status,'backend':x.backend,'attempt_number':x.attempt_number} for x in events]
+  return {'available':bool(rows),'reason':None if rows else 'No per-attempt history was recorded; past delivery cannot be reconstructed.','events':rows}
  @app.post('/api/admin/studio-deliveries/{ident}/retry')
  def retry_studio_delivery(ident:str,bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
   # The caller must have their own linked notification; no cross-account lookup.
@@ -429,7 +448,7 @@ def create_app(config=None):
   if not note or not (ident.startswith('upload-') or ident=='sike-daily-'+datetime.now(KIGALI).date().isoformat()):raise HTTPException(404,'Studio notification not found')
   delivery=s.get(Delivery,ident);now=time.time()
   if (cfg.mail_backend!='resend' or not delivery or delivery.recipient!=DESTINATION or delivery.sent or not 1<=delivery.attempts<10 or
-      delivery.created<now-20*3600 or delivery.created>now):
+      delivery.created<now-20*3600 or delivery.created>now or (delivery.lease_until and delivery.lease_until>now)):
    raise HTTPException(409,'Delivery is not eligible for safe retry')
   audit(s,u,'Studio notification retry requested');s.commit()
   bg.add_task(flush_mail,Factory,cfg,ident)

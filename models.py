@@ -139,6 +139,8 @@ class Delivery(Base):
  sent:Mapped[bool]=mapped_column(Boolean,default=False)
  attempts:Mapped[int]=mapped_column(Integer,default=0)
  processed_backend:Mapped[str|None]=mapped_column(String(20),nullable=True)
+ lease_token:Mapped[str|None]=mapped_column(String(64),nullable=True)
+ lease_until:Mapped[float|None]=mapped_column(Float,nullable=True)
  created:Mapped[float]=mapped_column(Float,default=time.time)
 
 class AgendaItem(Base):
@@ -205,3 +207,18 @@ class NotificationPreference(Base):
  __tablename__='notification_preferences'
  user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),primary_key=True)
  item_email:Mapped[bool]=mapped_column(Boolean,default=True)
+ upload_in_app:Mapped[bool]=mapped_column(Boolean,default=True)
+ daily_in_app:Mapped[bool]=mapped_column(Boolean,default=True)
+ agenda_email:Mapped[bool]=mapped_column(Boolean,default=True)
+ task_email:Mapped[bool]=mapped_column(Boolean,default=True)
+
+class DeliveryAttempt(Base):
+ __tablename__='delivery_attempts'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ # No FK: attempt logging must not wait on an outbox row locked by a sender.
+ delivery_id:Mapped[str]=mapped_column(String(64),index=True)
+ started:Mapped[float]=mapped_column(Float,default=time.time)
+ finished:Mapped[float|None]=mapped_column(Float,nullable=True)
+ status:Mapped[str]=mapped_column(String(32))
+ backend:Mapped[str]=mapped_column(String(20))
+ attempt_number:Mapped[int|None]=mapped_column(Integer,nullable=True)

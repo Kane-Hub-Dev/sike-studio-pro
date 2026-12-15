@@ -591,3 +591,118 @@ def test_admin_studio_delivery_retry_is_scoped_and_time_limited(platform,monkeyp
  assert c.post('/api/admin/studio-deliveries/upload-retry-fresh/retry',headers=h).status_code==200
  assert calls==['upload-retry-fresh']
  assert c.post('/api/admin/studio-deliveries/upload-retry-fresh/retry',headers=h).status_code==409
+
+
+def test_notification_type_preferences_preserve_required_studio_email(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from dataclasses import replace
+ from models import Attempt,Delivery,DailyReminder
+ from reminders import DESTINATION,queue_daily
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:s.query(Attempt).delete()
+ member,mh,address,_=register_member(app,cfg)
+ prefs={'upload_in_app':False,'daily_in_app':False,'agenda_email':False,'task_email':True}
+ assert member.put('/api/notification-preferences',json=prefs,headers=mh).status_code==200
+ assert member.get('/api/notification-preferences').json()['agenda_email'] is False
+ r=member.post('/api/uploads?filename=private-pref.txt',content=b'ok',headers={**mh,'Content-Type':'text/plain','Idempotency-Key':secrets.token_hex(16)})
+ assert r.status_code==200,r.text
+ assert not any('private-pref.txt' in n['message'] for n in member.get('/api/notifications').json())
+ with app.state.factory() as s:assert s.get(Delivery,'upload-'+r.json()['id']).recipient==DESTINATION
+ before=c.get('/api/notification-preferences').json()
+ assert c.put('/api/notification-preferences',json={'daily_in_app':False},headers=h).status_code==200
+ try:
+  when=datetime(2089,4,2,4,tzinfo=timezone.utc)
+  assert queue_daily(app.state.engine,when,'admin@example.com')
+  with app.state.factory() as s:assert s.get(Delivery,s.get(DailyReminder,'2089-04-02').delivery_id).recipient==DESTINATION
+  assert not any('2089-04-02' in n['message'] for n in c.get('/api/notifications').json())
+  config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+  calls=[];monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append((item.id,item.recipient)))
+  member.post('/api/agenda',json={'title':'Private agenda mute','deadline':'2089-04-02T10:00','reminder_minutes':30},headers=mh)
+  member.post('/api/tasks',json={'title':'Private task on','deadline':'2089-04-02T10:00','reminder_minutes':30},headers=mh)
+  run_item_reminders(app.state.engine,config,datetime(2089,4,2,7,30,tzinfo=timezone.utc))
+  assert len(calls)==1 and calls[0][1]==address
+  notes=member.get('/api/notifications').json()
+  assert next(n for n in notes if 'Private agenda mute' in n['message'])['delivery']['status']=='muted'
+ finally:c.put('/api/notification-preferences',json=before,headers=h)
+
+
+def test_delivery_attempt_history_and_legacy_are_scoped(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from dataclasses import replace
+ from models import Notification,Attempt,User
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:
+  s.query(Attempt).delete();owner=s.scalar(select(User).where(User.email=='admin@example.com'))
+  n=Notification(user_id=owner.id,message='Legacy history');s.add(n);s.flush();legacy=n.id
+ member,mh,_,_=register_member(app,cfg)
+ assert member.get('/api/notifications/'+legacy+'/delivery-history').status_code==404
+ data=c.get('/api/notifications/'+legacy+'/delivery-history').json()
+ assert not data['available'] and not data['events'] and 'cannot be reconstructed' in data['reason']
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ when=datetime(2088,4,2,7,30,tzinfo=timezone.utc)
+ c.post('/api/tasks',json={'title':'Audited email','deadline':'2088-04-02T10:00','reminder_minutes':30},headers=h)
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:(_ for _ in ()).throw(RuntimeError('private failure text')))
+ with pytest.raises(RuntimeError):run_item_reminders(app.state.engine,config,when)
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:None)
+ run_item_reminders(app.state.engine,config,when)
+ note=next(n for n in c.get('/api/notifications').json() if 'Audited email' in n['message'])
+ response=c.get('/api/notifications/'+note['id']+'/delivery-history')
+ events=response.json()['events']
+ assert [x['status'] for x in reversed(events)]==['failed','provider_accepted']
+ assert [x['attempt_number'] for x in reversed(events)]==[1,2]
+ assert all(x['started'] and x['finished'] for x in events)
+ assert 'private failure text' not in response.text
+ assert member.get('/api/notifications/'+note['id']+'/delivery-history').status_code==404
+
+
+def test_generic_delivery_failure_acceptance_history(platform,monkeypatch):
+ import time
+ from dataclasses import replace
+ from models import Delivery,Notification
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ ident='upload-audit-'+secrets.token_hex(8)
+ with app.state.factory.begin() as s:
+  owner=s.scalar(select(User).where(User.email=='admin@example.com'))
+  d=Delivery(id=ident,recipient='private@example.com',subject='test',body='private',created=time.time());s.add(d);s.flush()
+  n=Notification(user_id=owner.id,message='Upload audit',delivery_id=ident);s.add(n);s.flush();note=n.id
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:(_ for _ in ()).throw(RuntimeError('secret')))
+ mailer.flush_mail(app.state.factory,config,ident)
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:None)
+ mailer.flush_mail(app.state.factory,config,ident)
+ data=c.get('/api/notifications/'+note+'/delivery-history').json()
+ assert [x['status'] for x in reversed(data['events'])]==['failed','provider_accepted']
+ assert [x['attempt_number'] for x in reversed(data['events'])]==[1,2]
+ assert 'secret' not in str(data)
+
+
+def test_generic_interruption_records_unknown_and_lease_prevents_duplicate(platform,monkeypatch):
+ import time
+ from dataclasses import replace
+ from models import Delivery,DeliveryAttempt
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ ident='upload-lease-'+secrets.token_hex(8);calls=[]
+ with app.state.factory.begin() as s:s.add(Delivery(id=ident,recipient='private@example.com',subject='test',body='body'))
+ def interrupted(item,config):calls.append(item.id);raise KeyboardInterrupt()
+ monkeypatch.setattr(mailer,'_send_resend',interrupted)
+ with pytest.raises(KeyboardInterrupt):mailer.flush_mail(app.state.factory,config,ident)
+ with app.state.factory() as s:
+  d=s.get(Delivery,ident);events=s.query(DeliveryAttempt).filter_by(delivery_id=ident).all()
+  assert d.attempts==1 and d.lease_token and not d.sent
+  assert len(events)==1 and events[0].status=='started' and events[0].finished is None
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ mailer.flush_mail(app.state.factory,config,ident);assert len(calls)==1
+ with app.state.factory.begin() as s:s.get(Delivery,ident).lease_until=time.time()-1
+ mailer.flush_mail(app.state.factory,config,ident)
+ assert calls==[ident,ident]
+ with app.state.factory() as s:
+  assert s.get(Delivery,ident).sent
+  events=s.query(DeliveryAttempt).filter_by(delivery_id=ident).order_by(DeliveryAttempt.started).all()
+  assert [e.status for e in events]==['started','provider_accepted']
