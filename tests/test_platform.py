@@ -43,7 +43,7 @@ def register_member(app,cfg):
 
 def mail_token(cfg,address,purpose):
  for path in sorted((cfg.data_dir/'mail').glob('*.eml'),key=lambda p:p.stat().st_mtime,reverse=True):
-  message=email.message_from_bytes(path.read_bytes());body=message.get_payload(decode=True).decode()
+  message=email.message_from_bytes(path.read_bytes());part=next((p for p in message.walk() if p.get_content_type()=='text/plain'),message);body=part.get_payload(decode=True).decode()
   if message['To']==address and '#'+purpose+'=' in body:return re.search('#'+purpose+r'=([^\s]+)',body)[1]
  raise AssertionError('Expected verification/recovery email was not delivered to the development mail spool')
 
@@ -253,3 +253,41 @@ def test_daily_failure_and_safe_retry(platform,monkeypatch):
  assert not run_daily(app.state.engine,config,when)
  assert not run_daily(app.state.engine,config,when)
  assert calls==['sike-daily-2040-01-06','sike-daily-2040-01-06']
+
+
+def test_workspace_upload_validation_isolation_and_idempotency(platform,monkeypatch):
+ import io
+ from PIL import Image
+ from models import Attempt,WorkspaceUpload,Delivery,Notification
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:s.query(Attempt).delete()
+ member,mh,_,_=register_member(app,cfg)
+ visitor=TestClient(app)
+ headers={**mh,'Content-Type':'text/plain','Idempotency-Key':'1234567890abcdef'}
+ r=member.post('/api/uploads?filename=notes.txt',content=b'Exact private text',headers=headers);assert r.status_code==200,r.text
+ ident=r.json()['id'];assert member.get('/api/uploads/'+ident+'/download').content==b'Exact private text'
+ assert visitor.get('/api/uploads/'+ident+'/download').status_code==401
+ assert c.get('/api/uploads/'+ident+'/download').status_code==200
+ assert member.get('/api/uploads?scope=all').status_code==403
+ with app.state.factory() as s:
+  assert s.get(WorkspaceUpload,ident).content==b'Exact private text'
+  assert s.get(Delivery,'upload-'+ident) is not None
+  count=s.query(Notification).count()
+ again=member.post('/api/uploads?filename=notes.txt',content=b'Exact private text',headers=headers)
+ assert again.status_code==200 and again.json()['id']==ident
+ with app.state.factory() as s:
+  assert s.query(WorkspaceUpload).filter_by(id=ident).count()==1
+  assert s.query(Notification).count()==count
+ assert member.post('/api/uploads?filename=notes.txt',content=b'different',headers=headers).status_code==409
+ for name,media,content in [('evil.exe','text/plain',b'abc'),('evil.exe.txt','text/plain',b'abc'),('image.png','image/png',b'not an image'),('hello.txt','text/plain',b'\x00bad'),('file.txt','image/png',b'hello')]:
+  r=member.post('/api/uploads',params={'filename':name},content=content,headers={**mh,'Content-Type':media,'Idempotency-Key':secrets.token_hex(16)})
+  assert r.status_code==400,(name,r.text)
+ image=Image.new('RGB',(20,20),'red');out=io.BytesIO();image.save(out,format='PNG')
+ r=member.post('/api/uploads?filename=picture.png',content=out.getvalue(),headers={**mh,'Content-Type':'image/png','Idempotency-Key':secrets.token_hex(16)})
+ assert r.status_code==200,r.text
+ assert member.get('/api/uploads/'+r.json()['id']+'/preview').headers['content-type']=='image/png'
+ assert member.get('/api/uploads/'+ident+'/preview').status_code==404
+ assert member.post('/api/uploads?filename=other.txt',content=b'hi',headers={'Content-Type':'text/plain','Idempotency-Key':secrets.token_hex(16)}).status_code==403
+ import uploads
+ monkeypatch.setattr(uploads,'MAX_USER',1)
+ assert member.post('/api/uploads?filename=quota.txt',content=b'large',headers={**mh,'Content-Type':'text/plain','Idempotency-Key':secrets.token_hex(16)}).status_code==413

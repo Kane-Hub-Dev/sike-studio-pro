@@ -1,9 +1,9 @@
 """SIKE STUDIO platform. Existing FastAPI feature set extended for multi-user use."""
-import json,time,secrets,hashlib,hmac,logging
+import json,time,secrets,hashlib,hmac,logging,re
 from pathlib import Path
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
-from datetime import date,datetime
+from datetime import date,datetime,timezone
 from fastapi import FastAPI,Request,HTTPException,Depends,BackgroundTasks,Query
 from fastapi.responses import FileResponse,JSONResponse,Response,RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -302,12 +302,81 @@ def create_app(config=None):
   from reminders import next_daily
   rows=s.execute(select(DailyReminder,Delivery).join(Delivery,DailyReminder.delivery_id==Delivery.id).order_by(DailyReminder.day.desc()).limit(30)).all()
   successful=next((r.day for r,d in rows if d.sent),None)
-  return {'timezone':'Africa/Kigali','next_scheduled':next_daily().isoformat(),'last_successful_day':successful,'history':[{'day':r.day,'sent':d.sent,'attempts':d.attempts,'created':d.created} for r,d in rows]}
+  return {'scheduler_status':'unverified','mail_mode':cfg.mail_backend,'timezone':'Africa/Kigali','next_scheduled':next_daily().isoformat(),'last_successful_day':successful,'history':[{'day':r.day,'sent':d.sent,'attempts':d.attempts,'created':d.created} for r,d in rows]}
  @app.post('/api/admin/daily-reminder/test')
  def test_reminder(bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
   from reminders import DESTINATION,SUBJECT,KIGALI,reminder_text
   s.add(Delivery(recipient=DESTINATION,subject='[TEST] '+SUBJECT,body=reminder_text(s,datetime.now(KIGALI),u.id)))
   audit(s,u,'Daily reminder test queued');s.commit();bg.add_task(flush_mail,Factory,cfg);return {'ok':True,'message':'Test queued; delivery depends on the configured mail service.'}
+ def upload_dict(item):
+  return {'id':item.id,'filename':item.filename,'media_type':item.media_type,'size':item.size,'created':item.created,'project_id':item.project_id,'user_id':item.user_id}
+ def upload_for_user(ident,u,s):
+  item=s.get(WorkspaceUpload,ident)
+  if not item or (item.user_id!=u.id and u.role!='admin'):raise HTTPException(404,'Upload not found')
+  return item
+ @app.get('/api/uploads')
+ def list_uploads(scope:str='',u=Depends(current),s=Depends(session_db)):
+  if scope not in ('','all'):raise HTTPException(400,'Invalid scope')
+  if scope=='all' and u.role!='admin':raise HTTPException(403,'Administrator access required')
+  query=select(WorkspaceUpload)
+  if scope!='all':query=query.where(WorkspaceUpload.user_id==u.id)
+  return {'items':[upload_dict(x) for x in s.scalars(query.order_by(WorkspaceUpload.created.desc()).limit(200))]}
+ @app.post('/api/uploads')
+ async def upload_file(request:Request,bg:BackgroundTasks,filename:str=Query(...,max_length=180),project_id:str='',u=Depends(current),s=Depends(session_db)):
+  from uploads import validate_upload,MAX_FILE,MAX_USER
+  from reminders import DESTINATION
+  key=request.headers.get('idempotency-key','')
+  if not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',key):raise HTTPException(400,'A valid idempotency key is required')
+  try:length=int(request.headers.get('content-length','0'))
+  except ValueError:raise HTTPException(400,'Invalid content length')
+  if length<0 or length>MAX_FILE:raise HTTPException(413,'File exceeds 5 MiB')
+  content=bytearray()
+  async for chunk in request.stream():
+   content.extend(chunk)
+   if len(content)>MAX_FILE:raise HTTPException(413,'File exceeds 5 MiB')
+  content=bytes(content)
+  try:name,media=validate_upload(filename,request.headers.get('content-type','').lower(),content)
+  except ValueError as exc:raise HTTPException(400,str(exc))
+  if project_id:
+   project=s.get(Project,project_id)
+   if not project or project.user_id!=u.id:raise HTTPException(404,'Project not found')
+  else:project=None
+  if engine.dialect.name=='postgresql':s.execute(select(User.id).where(User.id==u.id).with_for_update()).first()
+  else:s.execute(text('BEGIN IMMEDIATE'))
+  digest_value=digest_bytes(content)
+  existing=s.scalar(select(WorkspaceUpload).where(WorkspaceUpload.user_id==u.id,WorkspaceUpload.request_key==key))
+  if existing:
+   if (existing.sha256,existing.filename,existing.media_type,existing.project_id)!=(digest_value,name,media,project_id or None):raise HTTPException(409,'Idempotency key already used for a different upload')
+   return upload_dict(existing)
+  used=s.scalar(select(func.coalesce(func.sum(WorkspaceUpload.size),0)).where(WorkspaceUpload.user_id==u.id))
+  if used+len(content)>MAX_USER:raise HTTPException(413,'Workspace storage quota exceeded')
+  item=WorkspaceUpload(user_id=u.id,project_id=project_id or None,filename=name,media_type=media,size=len(content),sha256=digest_value,content=content,request_key=key)
+  s.add(item);s.flush()
+  message='File uploaded: '+name
+  recipients=set(s.scalars(select(User.id).where(User.role=='admin',User.active==True,User.verified==True)));recipients.add(u.id)
+  for ident in recipients:s.add(Notification(user_id=ident,message=message))
+  link=cfg.public_url+'/?upload='+item.id+'#files'
+  body='A file was uploaded.\n\nFile: '+name+'\nType: '+media+'\nTime (UTC): '+datetime.fromtimestamp(item.created,timezone.utc).isoformat()+'\nUploader: '+u.email+'\nProject: '+(project.title if project else 'None')+'\n\nSign in to view: '+link+'\n'
+  delivery_id='upload-'+item.id
+  s.add(Delivery(id=delivery_id,recipient=DESTINATION,subject='SIKE STUDIO: file uploaded',body=body))
+  audit(s,u,'Workspace file uploaded');s.commit()
+  bg.add_task(flush_mail,Factory,cfg,delivery_id)
+  return upload_dict(item)
+ @app.get('/api/uploads/{ident}/download')
+ def download_upload(ident:str,u=Depends(current),s=Depends(session_db)):
+  from urllib.parse import quote
+  item=upload_for_user(ident,u,s)
+  if digest_bytes(item.content)!=item.sha256:raise HTTPException(503,'Upload integrity check failed')
+  return Response(item.content,media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(item.filename),'Cache-Control':'no-store'})
+ @app.get('/api/uploads/{ident}/preview')
+ def preview_upload(ident:str,u=Depends(current),s=Depends(session_db)):
+  from uploads import safe_preview
+  item=upload_for_user(ident,u,s)
+  if item.media_type not in ('image/png','image/jpeg'):raise HTTPException(404,'Preview not available')
+  if digest_bytes(item.content)!=item.sha256:raise HTTPException(503,'Upload integrity check failed')
+  try:preview=safe_preview(item.content)
+  except Exception:raise HTTPException(422,'Preview unavailable')
+  return Response(preview,media_type='image/png',headers={'Content-Disposition':'inline; filename="preview.png"','Cache-Control':'no-store'})
  @app.get('/api/notifications')
  def notifications(u=Depends(current),s=Depends(session_db)):
   return [{'id':n.id,'message':n.message,'read':n.read,'created':n.created} for n in s.scalars(select(Notification).where(Notification.user_id==u.id).order_by(Notification.created.desc()).limit(30))]
@@ -501,7 +570,7 @@ def create_app(config=None):
   audit(s,u,'Email outbox retry requested');s.commit();bg.add_task(flush_mail,Factory,cfg);return {'ok':True}
  @app.get('/api/account/summary')
  def account_summary(u=Depends(current),s=Depends(session_db)):
-  return {'sessions':s.scalar(select(func.count()).select_from(Session).where(Session.user_id==u.id,Session.expires>time.time())),'blocks':s.scalar(select(func.count()).select_from(Block)) if u.role=='admin' else 0,'audit':[{'action':a.action,'created':a.created} for a in s.scalars(select(Audit).where(Audit.user_id==u.id).order_by(Audit.created.desc()).limit(35))]}
+  return {'database':'PostgreSQL' if engine.dialect.name=='postgresql' else 'SQLite','sources':s.scalar(select(func.count()).select_from(Document)) if u.role=='admin' else 0,'sessions':s.scalar(select(func.count()).select_from(Session).where(Session.user_id==u.id,Session.expires>time.time())),'blocks':s.scalar(select(func.count()).select_from(Block)) if u.role=='admin' else 0,'audit':[{'action':a.action,'created':a.created} for a in s.scalars(select(Audit).where(Audit.user_id==u.id).order_by(Audit.created.desc()).limit(35))]}
  @app.get('/api/export')
  def export(u=Depends(current),s=Depends(session_db)):
   data=workspace(u,s);data['profile']={'email':u.email,'display_name':s.get(Profile,u.id).display_name,'bio':s.get(Profile,u.id).bio};return JSONResponse(data,headers={'Content-Disposition':'attachment; filename="sikestudio-workspace.json"'})

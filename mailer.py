@@ -1,4 +1,5 @@
 import email.message
+import html
 import json
 import logging
 import smtplib
@@ -11,6 +12,18 @@ from models import Delivery
 log = logging.getLogger("sike.mail")
 
 
+def render_html(body):
+    """Encode all user-provided content; keep a plain text alternative."""
+    content=html.escape(body)
+    return ("<!doctype html><html><body style='margin:0;background:#101115;color:#f5f1eb;font-family:Arial,sans-serif'>"
+            "<div style='max-width:620px;margin:auto;padding:32px 22px'>"
+            "<p style='font-size:12px;letter-spacing:3px;color:#ffb000'>SIKE STUDIO</p>"
+            "<div style='background:#1c1d22;border:1px solid #38383c;border-radius:12px;padding:24px'>"
+            "<div style='white-space:pre-wrap;line-height:1.7;font-size:16px;color:#f5f1eb'>"+content+"</div>"
+            "</div><p style='margin:24px 0'><a style='color:#fff;background:#df241c;padding:12px 18px;text-decoration:none;border-radius:6px;display:inline-block' href='https://sikestudio.me'>Open SIKE STUDIO</a></p>"
+            "</div></body></html>")
+
+
 def _send_resend(item, config):
     """Send one transactional email through Resend's HTTPS API (port 443)."""
     payload = json.dumps({
@@ -18,6 +31,7 @@ def _send_resend(item, config):
         "to": [item.recipient],
         "subject": item.subject,
         "text": item.body,
+        "html": render_html(item.body),
     }).encode("utf-8")
     request = Request(
         "https://api.resend.com/emails",
@@ -51,6 +65,7 @@ def flush_mail(factory, config, delivery_id=None):
                     message["To"] = item.recipient
                     message["Subject"] = item.subject
                     message.set_content(item.body)
+                    message.add_alternative(render_html(item.body), subtype="html")
                     folder = config.data_dir / "mail"
                     folder.mkdir(exist_ok=True)
                     path = folder / (item.id + ".eml")
@@ -64,6 +79,7 @@ def flush_mail(factory, config, delivery_id=None):
                     message["To"] = item.recipient
                     message["Subject"] = item.subject
                     message.set_content(item.body)
+                    message.add_alternative(render_html(item.body), subtype="html")
                     with smtplib.SMTP(
                         config.smtp_host, config.smtp_port, timeout=15
                     ) as smtp:

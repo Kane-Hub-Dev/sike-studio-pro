@@ -157,3 +157,17 @@ class DailyReminder(Base):
  day:Mapped[str]=mapped_column(String(10),primary_key=True)
  delivery_id:Mapped[str]=mapped_column(ForeignKey('mail_outbox.id'),unique=True)
  created:Mapped[float]=mapped_column(Float,default=time.time)
+
+class WorkspaceUpload(Base):
+ __tablename__='workspace_uploads'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
+ project_id:Mapped[str|None]=mapped_column(ForeignKey('user_projects.id'),nullable=True)
+ filename:Mapped[str]=mapped_column(String(180))
+ media_type:Mapped[str]=mapped_column(String(80))
+ size:Mapped[int]=mapped_column(Integer)
+ sha256:Mapped[str]=mapped_column(String(64))
+ content:Mapped[bytes]=mapped_column(LargeBinary)
+ request_key:Mapped[str]=mapped_column(String(80))
+ created:Mapped[float]=mapped_column(Float,default=time.time)
+ __table_args__=(UniqueConstraint('user_id','request_key',name='uq_workspace_upload_request'),)
