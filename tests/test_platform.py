@@ -112,12 +112,17 @@ def test_originals_exact_order_copy_download_and_db_guards(platform):
  app,c,h,cfg,_=platform;cat=c.get('/api/catalog').json();original=json.loads((ROOT/'private/catalog.json').read_text())
  assert len(cat['sources'])==11 and len(cat['blocks'])==169
  assert cat['blocks']==original['blocks']
+ for block in original['blocks']:
+  assert c.get('/api/vault/block/'+str(block['i'])).json()==block
  assert [x['id'] for x in cat['sources'][:9]]==[x['id'] for x in original['sources']]
  manifest=json.loads((ROOT/'source-integrity.json').read_text())
  for source in cat['sources']:
   response=c.get('/api/download/'+source['id']);assert response.status_code==200
   assert hashlib.sha256(response.content).hexdigest()==manifest[source['file']]
   assert response.content==(ROOT/'private/sources'/source['file']).read_bytes()
+  document=c.get('/api/vault/document/'+source['id']).json();assert document['raw']==source['raw']
+  if source['kind'] in ('md','csv','code'):
+   assert document['raw']==response.content.decode('utf-8')
  assert c.get('/api/vault/integrity').json()['valid']
  assert c.get('/api/vault/search?q=SIKE').json()['total']>0
  visitor=TestClient(app);assert visitor.get('/api/download/brand').status_code==401

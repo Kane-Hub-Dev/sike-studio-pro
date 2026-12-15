@@ -31,7 +31,7 @@ No destructive automatic downgrade is provided. Before any future schema change:
 
 ## sikestudio.me
 
-After hosting is chosen, add sikestudio.me and optionally www through that host, then set the required DNS A/AAAA/CNAME records. Preserve existing mail MX/TXT/SPF/DKIM/DMARC records and review DNSSEC before changing nameservers. Activate TLS; redirect HTTP to HTTPS and choose one canonical hostname. PUBLIC_BASE_URL must match that canonical origin for verification/reset links and CSRF checks. Cloudflare may proxy the Python host, but Pages cannot substitute for it. DNS ownership, routing and certificates have not been tested here.
+After hosting is chosen, add sikestudio.me and optionally www through that host, then set the required DNS A/AAAA/CNAME records. Preserve existing mail MX/TXT/SPF/DKIM/DMARC records and review DNSSEC before changing nameservers. Activate TLS; redirect HTTP to HTTPS and choose one canonical hostname. PUBLIC_BASE_URL must match that canonical origin for verification/reset links and CSRF checks. For the explicit Render-host application redirect and controlled release checklist, see [CONTROLLED-RELEASE.md](CONTROLLED-RELEASE.md). Cloudflare may proxy the Python host, but Pages cannot substitute for it. DNS ownership, routing and certificates have not been tested here.
 
 ## Remaining release gates
 

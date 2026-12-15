@@ -4,3 +4,6 @@ private/*.sqlite3*
 private/.setup-key
 *.sqlite3
 .env
+
+.cache/
+node_modules/

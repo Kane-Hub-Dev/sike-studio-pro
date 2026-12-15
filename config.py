@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import re
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -24,6 +26,7 @@ class Config:
     resend_api_key: str = ""
     resend_from: str = ""
     setup_key: str = ""
+    render_host: str = ""
 
     @classmethod
     def env(cls):
@@ -57,10 +60,20 @@ class Config:
             resend_api_key=os.getenv("RESEND_API_KEY", ""),
             resend_from=os.getenv("RESEND_FROM", ""),
             setup_key=os.getenv("SIKE_SETUP_KEY", ""),
+            render_host=os.getenv("SIKE_RENDER_HOST", "").strip().lower(),
         )
 
     def validate(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)
+
+        if self.render_host:
+            # Never infer the legacy host from untrusted forwarded headers.
+            if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.onrender\.com", self.render_host):
+                raise RuntimeError("SIKE_RENDER_HOST must be a single exact *.onrender.com hostname.")
+            origin = urlsplit(self.public_url)
+            if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
+                    or origin.path or origin.query or origin.fragment or origin.hostname.lower() == self.render_host):
+                raise RuntimeError("Canonical redirect requires a distinct HTTPS PUBLIC_BASE_URL origin without a path.")
 
         if self.mail_backend not in ["smtp", "file", "resend"]:
             raise RuntimeError("MAIL_BACKEND must be smtp, resend, or file")

@@ -1,0 +1,73 @@
+/* SIKE STUDIO — presentation layer. Original source bytes and rendering logic remain untouched. */
+:root{--surface:#15171c;--surface-raised:#1c1e24;--stroke:#36343a;--warm:#f2efe8;--accent:#f1271c;--gold:#ffb000;--shadow:0 24px 70px #0006}
+body{font-size:15px;color:var(--warm);background:#0b0c10}
+body:before{background:radial-gradient(ellipse at 85% 0%,#a21c1726,transparent 42%),radial-gradient(ellipse at 5% 45%,#bc8a3210,transparent 36%)}
+.public-header{position:relative;z-index:5;padding:18px 5.5%;border-bottom:1px solid #ffffff17;background:#0c0d11ed;backdrop-filter:blur(18px)}
+.public-header nav button{font-size:13px;color:#c3c0bc;transition:color .2s ease}
+.public-main{max-width:1500px;padding:50px 5.5% 30px}
+.public-main .hero{min-height:510px;align-items:center;position:relative;gap:5%;padding:35px 0 80px}
+.public-main .hero h1{font-size:clamp(100px,13vw,190px);letter-spacing:-.075em;line-height:.9}
+.public-main .hero .tagline{font-size:clamp(20px,2.2vw,29px);line-height:1.4;color:#eee9e0}
+.public-main .hero .promise{font-size:15px;line-height:1.8;max-width:520px;color:#bcb8b3}
+.public-main .hero-art{border:1px solid #ffffff1c;border-radius:24px;background:radial-gradient(circle at 70% 32%,#e523192b,transparent 45%),linear-gradient(145deg,#201a1b,#111217 70%);box-shadow:var(--shadow);overflow:hidden}
+.public-main .logo-card.red,.public-main .logo-card.dark{box-shadow:0 22px 60px #0008}
+.public-manifesto{padding:65px 0;border-color:#ffffff20}
+.public-manifesto h2{font-size:clamp(34px,4.3vw,62px);line-height:1.05;letter-spacing:-.045em}
+.public-manifesto>p{font-size:15px;line-height:1.85;color:#b7b2ac}
+.public-counts b{color:var(--warm)}.public-counts span,.overline,.eyebrow,.mini-label{letter-spacing:.12em}
+.section-title h2,.page-heading h1{letter-spacing:-.045em}
+.public-main>#publicContent{padding-top:55px}.public-controls{gap:14px;margin:26px 0}
+.tabs>button{font-size:12px;padding:11px 15px}.tabs>button.selected{background:#e62a20;color:white;border-color:#ed4137}
+.field-search,.public-controls select,.user-controls select{font-size:13px;min-height:44px;border-radius:9px}
+.field-search input{font-size:14px}
+.btn{border-radius:9px;min-height:42px;font-size:12px;transition:transform .2s ease,box-shadow .2s ease,background .2s ease,border-color .2s ease}
+.btn.primary{background:#e92a20;color:white;box-shadow:0 8px 25px #e92a202c}
+.btn:hover{transform:translateY(-2px)}.btn.primary:hover{box-shadow:0 12px 32px #e92a204d}
+.content-card,.source-tile,.resource-card,.studio-panel,.pro-stat,.kanban-column,.published-card,.admin-metrics>div{border:1px solid #ffffff1a;background:linear-gradient(145deg,#202025,#141519);border-radius:14px;box-shadow:0 12px 35px #0002}
+.content-card,.source-tile,.resource-card,.published-card{transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease}
+.content-card:hover,.source-tile:hover,.resource-card:hover,.published-card:hover{transform:translateY(-4px);border-color:#e8604b88;box-shadow:0 18px 42px #0005}
+.content-card h3,.source-tile h3{font-size:18px;line-height:1.35;color:#f2efe8}.content-card p{font-size:14px;line-height:1.75;color:#b9b6b1}
+.page-heading>p,.auth-story-body>p,.auth-panel p{font-size:14px;line-height:1.75;color:#bab6b1}
+label{font-size:12px;color:#c9c5bf}label>input,label>select,label>textarea,.auth-panel label input{font-size:15px;border-radius:8px;min-height:44px;background:#111216}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #f46c5a;outline-offset:2px}
+.nav-item{font-size:12px}.nav-item.active{background:linear-gradient(90deg,#8f211d55,transparent);border-color:#e7332b}
+.source-reader,.project-dialog{border:1px solid #ffffff28;border-radius:18px;background:#15161a;box-shadow:0 30px 100px #000b;max-width:min(1000px,94vw);max-height:90vh}
+dialog::backdrop{background:#050507c9;backdrop-filter:blur(8px)}
+.reader-top{padding:30px clamp(22px,4vw,48px);background:linear-gradient(120deg,#261a1a,#17181c);border-bottom:1px solid #ffffff1a}
+.reader-top h2{font-size:clamp(25px,3vw,38px);letter-spacing:-.035em;line-height:1.2;color:#f6f1e9}
+.reader-actions{padding:16px clamp(22px,4vw,48px);border-bottom:1px solid #ffffff1a;gap:10px;flex-wrap:wrap}
+.reader-body{padding:clamp(25px,5vw,64px);color:#e0dcd5;font-size:19px;line-height:1.85;overflow-wrap:anywhere}
+.reader-body>*{max-width:75ch}.reader-body h1,.reader-body h2,.reader-body h3,.reader-body h4{color:#fffaf2;line-height:1.25;letter-spacing:-.025em;font-weight:600;margin:2em 0 .65em}
+.reader-body h1{font-size:2em}.reader-body h2{font-size:1.55em;border-top:1px solid #ffffff26;padding-top:1.1em}.reader-body h3{font-size:1.22em;color:#f3bd82}.reader-body h4{font-size:1.05em;color:#f1d198}
+.reader-body p,.reader-body ul,.reader-body ol{margin:0 0 1.25em}.reader-body li{padding-left:.3em;margin:.35em 0}.reader-body li::marker{color:#ef6557}
+.reader-body blockquote{border-left:3px solid var(--gold);background:#ffb0000d;padding:16px 24px;margin:1.8em 0;color:#eee1c9;border-radius:0 9px 9px 0}
+.reader-body pre{max-width:100%;font:15px/1.8 var(--mono);padding:24px;color:#e6e0d6;background:#0e1013;border:1px solid #ffffff20;border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.reader-body code{font-family:var(--mono);font-size:.85em;color:#f5c289}.reader-body pre code{color:inherit}
+.reader-body .table-wrap{max-width:100%;overflow:auto;border:1px solid #ffffff24;border-radius:10px;margin:1.8em 0}.reader-body table{font-size:15px;line-height:1.6}.reader-body th{background:#3a2723;color:#fff4e8}.reader-body td,.reader-body th{border-color:#ffffff20;padding:14px}.reader-body tr:nth-child(even){background:#ffffff08}
+.reader-body a{color:#ffc47b}.reader-body hr{border:0;border-top:1px solid #ffffff26;margin:2.5em 0}
+.install-trigger{position:fixed;right:20px;bottom:20px;z-index:30;border:1px solid #ffffff35;border-radius:999px;background:#242025;color:#f8eee5;padding:11px 16px;font:600 12px 'Space Grotesk',sans-serif;box-shadow:0 8px 30px #0009}.install-trigger[hidden]{display:none}
+.install-dialog{width:min(440px,calc(100% - 32px));border:1px solid #ffffff2a;border-radius:20px;padding:32px;color:#f7f2ea;background:radial-gradient(circle at 100% 0,#a7291c55,transparent 50%),#18191d;box-shadow:var(--shadow)}
+.install-mark img{width:58px;height:58px;border-radius:13px}.install-kicker{display:block;margin-top:24px;color:#f3a58f;font:11px var(--mono);letter-spacing:.15em}.install-dialog h2{font-size:28px;line-height:1.1;letter-spacing:-.04em;margin:12px 0}.install-dialog p{color:#c6c0b8;font-size:15px}.install-dialog .install-instructions{padding:14px;border-left:3px solid var(--gold);background:#ffffff0b}.install-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}
+@media (prefers-reduced-motion:no-preference){.public-main,.page:not([hidden]){animation:sike-enter .5s ease both}@keyframes sike-enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+@media(max-width:760px){.public-header{padding:16px 20px}.public-main{padding:30px 20px}.public-main .hero{min-height:0;padding:20px 0 45px}.public-main .hero h1{font-size:clamp(88px,24vw,125px)}.public-manifesto{padding:38px 0}.public-counts{position:static;margin-top:28px}.public-manifesto>p{font-size:15px}.reader-body{font-size:17px;line-height:1.8;padding:24px 20px}.reader-body pre{font-size:14px;padding:16px}.reader-top{padding:22px}.reader-actions{padding:14px 22px}.source-reader,.project-dialog{max-width:calc(100vw - 16px);max-height:94vh}.content-card h3,.source-tile h3{font-size:17px}.tabs>button{font-size:12px;min-height:42px}.public-controls select{font-size:14px}.install-trigger{bottom:12px;right:12px}}
+/* QA: preserve access to every public destination at narrow widths. */
+.public-menu-toggle{display:none}
+.public-header .public-login{font-size:12px}
+.eyebrow,.overline,.mini-label{font-size:max(10px, .7em);line-height:1.5}
+.public-site .hero-note{font-size:11px;color:#a9a39d}
+.public-counts span{font-size:10px;color:#a7a39e}
+@media(max-width:900px){
+ .public-header{flex-wrap:wrap}
+ .public-menu-toggle{display:inline-grid;place-items:center;order:2;min-width:44px;min-height:44px;background:#191a1e;border:1px solid #ffffff2b;border-radius:9px;color:#f2efe8;font-size:20px}
+ .public-header>div{order:1;margin-left:auto}
+ .public-header nav.mobile-open{display:flex;order:3;flex-basis:100%;flex-wrap:wrap;gap:4px;margin:8px 0 0;padding:8px 0 0;border-top:1px solid #ffffff20}
+ .public-header nav button{font-size:13px;padding:11px 13px;min-height:44px}
+}
+@media(max-width:640px){.public-header .btn{font-size:11px}.public-header .public-login{font-size:12px}.public-header{gap:8px}.public-header>div{gap:8px}.public-counts span{font-size:10px}}
+/* QA: legible labels and touch targets in library and workspace controls. */
+.library-tools select{font-size:13px;min-height:44px;max-width:100%}
+.content-card-footer button,.published-card .content-card-footer button{font-size:12px;min-height:40px;padding:9px 12px}
+.source-tile small,.source-tile .vault-download,.vault-section-note{font-size:10px!important;line-height:1.5}
+.reader-top .overline{font-size:11px}
+@media(max-width:760px){.library-tools select{font-size:13px;min-height:44px}.content-card-footer button,.published-card .content-card-footer button{font-size:12px;min-height:44px}.side .nav-item{min-height:44px;font-size:13px}.icon-btn,.menu-btn{min-width:44px;min-height:44px}}

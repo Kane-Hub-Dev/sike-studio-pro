@@ -9,3 +9,6 @@ __pycache__
 private/.setup-key
 private/mail
 private/backups
+
+.cache
+node_modules
