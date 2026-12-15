@@ -1,9 +1,9 @@
 """SIKE STUDIO platform. Existing FastAPI feature set extended for multi-user use."""
-import json,time,secrets,hashlib,hmac,logging
+import json,time,secrets,hashlib,hmac,logging,re
 from pathlib import Path
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date,datetime,timezone
 from fastapi import FastAPI,Request,HTTPException,Depends,BackgroundTasks,Query
 from fastapi.responses import FileResponse,JSONResponse,Response,RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -40,6 +40,20 @@ class ProjectInput(Input):
 class TaskInput(Input):
  title:str=Field(min_length=1,max_length=300)
  done:bool=False
+ scheduled_at:str=Field(default='',max_length=16)
+ deadline:str=Field(default='',max_length=16)
+ reminder_minutes:int=Field(default=30,ge=-1,le=10080)
+class AgendaInput(Input):
+ title:str=Field(min_length=1,max_length=300)
+ description:str=Field(default='',max_length=5000)
+ scheduled_at:str=Field(default='',max_length=16)
+ deadline:str=Field(default='',max_length=16)
+ priority:str='normal'
+ status:str='open'
+ project_id:str|None=None
+ notes:str=Field(default='',max_length=5000)
+ reminder_minutes:int=Field(default=30,ge=-1,le=10080)
+
 class ContentInput(Input):
  kind:str
  title:str=Field(min_length=1,max_length=240)
@@ -47,6 +61,12 @@ class ContentInput(Input):
  category_id:str|None=None
  status:str='draft'
  visibility:str='public'
+class NotificationPreferencesInput(Input):
+ item_email:bool|None=None
+ upload_in_app:bool|None=None
+ daily_in_app:bool|None=None
+ agenda_email:bool|None=None
+ task_email:bool|None=None
 class CategoryInput(Input):name:str=Field(min_length=1,max_length=100)
 class ProfileInput(Input):
  display_name:str=Field(max_length=120)
@@ -128,7 +148,7 @@ def create_app(config=None):
   return p
  def content_dict(c):return {k:getattr(c,k) for k in ['id','author_id','category_id','kind','title','body','status','visibility','created','updated']}
  def project_dict(p):return {k:getattr(p,k) for k in ['id','user_id','title','status','topic','publish_date','notes','progress','archived','created','updated']}
- def task_dict(t):return {k:getattr(t,k) for k in ['id','title','done','created']}
+ def task_dict(t):return {k:getattr(t,k) for k in ['id','title','done','scheduled_at','deadline','reminder_minutes','created']}
  def block_dict(b):return {'i':b.id,'src':b.document_id,'kind':b.kind,'title':b.title,'parent':b.parent,'level':b.level,'words':b.words,'raw':b.raw}
  def document_dict(d,s,raw=True):
   x={'id':d.id,'file':d.filename,'label':d.label,'kind':d.kind,'position':d.position,'sha256':d.sha256,'count':s.scalar(select(func.count()).select_from(Block).where(Block.document_id==d.id))}
@@ -254,14 +274,209 @@ def create_app(config=None):
  @app.get('/api/activity')
  def activity(page:int=Query(1,ge=1),u=Depends(current),s=Depends(session_db)):
   return {'items':[{'action':a.action,'created':a.created} for a in s.scalars(select(Audit).where(Audit.user_id==u.id).order_by(Audit.created.desc()).offset((page-1)*30).limit(30))]}
+ def agenda_dict(item):
+  return {k:getattr(item,k) for k in ['id','title','description','scheduled_at','deadline','priority','status','project_id','notes','reminder_minutes','created','updated']}
+ def check_agenda(body,u,s):
+  if not body.title.strip() or body.priority not in ('low','normal','high') or body.status not in ('open','in_progress','done','cancelled'):
+   raise HTTPException(400,'Invalid agenda title, priority or status')
+  validate_reminder_dates(body)
+  if body.project_id:
+   project=s.get(Project,body.project_id)
+   if not project or project.user_id!=u.id:raise HTTPException(404,'Project not found')
+ def validate_reminder_dates(body):
+  for value in (body.scheduled_at,body.deadline):
+   if value:
+    try:
+     parsed=datetime.strptime(value,'%Y-%m-%dT%H:%M')
+     if parsed.strftime('%Y-%m-%dT%H:%M')!=value:raise ValueError()
+    except ValueError:raise HTTPException(400,'Use local Kigali date and time in YYYY-MM-DDTHH:MM format')
+ @app.get('/api/agenda')
+ def list_agenda(u=Depends(current),s=Depends(session_db)):
+  return [agenda_dict(x) for x in s.scalars(select(AgendaItem).where(AgendaItem.user_id==u.id).order_by(AgendaItem.created.desc()).limit(500))]
+ @app.post('/api/agenda')
+ def create_agenda(body:AgendaInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s);check_agenda(body,u,s);item=AgendaItem(user_id=u.id,**body.model_dump());s.add(item);s.flush();audit(s,u,'Agenda item created');return agenda_dict(item)
+ @app.put('/api/agenda/{ident}')
+ def update_agenda(ident:str,body:AgendaInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s);item=s.get(AgendaItem,ident)
+  if not item or item.user_id!=u.id:raise HTTPException(404,'Agenda item not found')
+  check_agenda(body,u,s)
+  for k,v in body.model_dump().items():setattr(item,k,v)
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,item,'agenda');item.updated=time.time();audit(s,u,'Agenda item updated');return agenda_dict(item)
+ @app.delete('/api/agenda/{ident}')
+ def delete_agenda(ident:str,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s);item=s.get(AgendaItem,ident)
+  if not item or item.user_id!=u.id:raise HTTPException(404,'Agenda item not found')
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,item,'agenda',deleted=True);s.delete(item);audit(s,u,'Agenda item removed');return {'ok':True}
+ @app.get('/api/admin/daily-reminder')
+ def reminder_status(u=Depends(admin),s=Depends(session_db)):
+  from reminders import next_daily
+  rows=s.execute(select(DailyReminder,Delivery).join(Delivery,DailyReminder.delivery_id==Delivery.id).order_by(DailyReminder.day.desc()).limit(30)).all()
+  successful=next((r.day for r,d in rows if d.sent),None)
+  runs=list(s.scalars(select(SchedulerRun).where(SchedulerRun.job=='daily-reminder').order_by(SchedulerRun.started.desc()).limit(20)))
+  last_success=s.scalar(select(func.max(SchedulerRun.finished)).where(SchedulerRun.job=='daily-reminder',SchedulerRun.status=='success'))
+  return {'scheduler_status':'unverified','last_successful_execution':last_success,'executions':[{'started':r.started,'finished':r.finished,'status':r.status} for r in runs],'mail_mode':cfg.mail_backend,'timezone':'Africa/Kigali','next_scheduled':next_daily().isoformat(),'last_successful_day':successful,'history':[{'day':r.day,'sent':d.sent,'attempts':d.attempts,'created':d.created} for r,d in rows]}
+ @app.post('/api/admin/daily-reminder/test')
+ def test_reminder(bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
+  from reminders import DESTINATION,SUBJECT,KIGALI,reminder_text
+  s.add(Delivery(recipient=DESTINATION,subject='[TEST] '+SUBJECT,body=reminder_text(s,datetime.now(KIGALI),u.id)))
+  audit(s,u,'Daily reminder test queued');s.commit();bg.add_task(flush_mail,Factory,cfg);return {'ok':True,'message':'Test queued; delivery depends on the configured mail service.'}
+ def upload_dict(item):
+  return {'id':item.id,'filename':item.filename,'media_type':item.media_type,'size':item.size,'created':item.created,'project_id':item.project_id,'user_id':item.user_id}
+ def upload_for_user(ident,u,s):
+  item=s.get(WorkspaceUpload,ident)
+  if not item or (item.user_id!=u.id and u.role!='admin'):raise HTTPException(404,'Upload not found')
+  return item
+ @app.get('/api/uploads')
+ def list_uploads(scope:str='',u=Depends(current),s=Depends(session_db)):
+  if scope not in ('','all'):raise HTTPException(400,'Invalid scope')
+  if scope=='all' and u.role!='admin':raise HTTPException(403,'Administrator access required')
+  query=select(WorkspaceUpload)
+  if scope!='all':query=query.where(WorkspaceUpload.user_id==u.id)
+  return {'items':[upload_dict(x) for x in s.scalars(query.order_by(WorkspaceUpload.created.desc()).limit(200))]}
+ @app.post('/api/uploads')
+ async def upload_file(request:Request,bg:BackgroundTasks,filename:str=Query(...,max_length=180),project_id:str='',u=Depends(current),s=Depends(session_db)):
+  from uploads import validate_upload,MAX_FILE,MAX_USER
+  from reminders import DESTINATION
+  key=request.headers.get('idempotency-key','')
+  if not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',key):raise HTTPException(400,'A valid idempotency key is required')
+  try:length=int(request.headers.get('content-length','0'))
+  except ValueError:raise HTTPException(400,'Invalid content length')
+  if length<0 or length>MAX_FILE:raise HTTPException(413,'File exceeds 5 MiB')
+  content=bytearray()
+  async for chunk in request.stream():
+   content.extend(chunk)
+   if len(content)>MAX_FILE:raise HTTPException(413,'File exceeds 5 MiB')
+  content=bytes(content)
+  try:name,media=validate_upload(filename,request.headers.get('content-type','').lower(),content)
+  except ValueError as exc:raise HTTPException(400,str(exc))
+  if project_id:
+   project=s.get(Project,project_id)
+   if not project or project.user_id!=u.id:raise HTTPException(404,'Project not found')
+  else:project=None
+  if engine.dialect.name=='postgresql':s.execute(select(User.id).where(User.id==u.id).with_for_update()).first()
+  else:s.execute(text('BEGIN IMMEDIATE'))
+  digest_value=digest_bytes(content)
+  existing=s.scalar(select(WorkspaceUpload).where(WorkspaceUpload.user_id==u.id,WorkspaceUpload.request_key==key))
+  if existing:
+   if (existing.sha256,existing.filename,existing.media_type,existing.project_id)!=(digest_value,name,media,project_id or None):raise HTTPException(409,'Idempotency key already used for a different upload')
+   return upload_dict(existing)
+  used=s.scalar(select(func.coalesce(func.sum(WorkspaceUpload.size),0)).where(WorkspaceUpload.user_id==u.id))
+  if used+len(content)>MAX_USER:raise HTTPException(413,'Workspace storage quota exceeded')
+  item=WorkspaceUpload(user_id=u.id,project_id=project_id or None,filename=name,media_type=media,size=len(content),sha256=digest_value,content=content,request_key=key)
+  s.add(item);s.flush()
+  message='File uploaded: '+name
+  recipients=set(s.scalars(select(User.id).where(User.role=='admin',User.active==True,User.verified==True)));recipients.add(u.id)
+  link=cfg.public_url+'/?upload='+item.id+'#files'
+  body='A file was uploaded.\n\nFile: '+name+'\nType: '+media+'\nTime (UTC): '+datetime.fromtimestamp(item.created,timezone.utc).isoformat()+'\nUploader: '+u.email+'\nProject: '+(project.title if project else 'None')+'\n\nSign in to view: '+link+'\n'
+  delivery_id='upload-'+item.id
+  s.add(Delivery(id=delivery_id,recipient=DESTINATION,subject='SIKE STUDIO: file uploaded',body=body));s.flush()
+  for ident in recipients:
+   pref=s.get(NotificationPreference,ident)
+   if not pref or pref.upload_in_app:s.add(Notification(user_id=ident,message=message,delivery_id=delivery_id))
+  audit(s,u,'Workspace file uploaded');s.commit()
+  bg.add_task(flush_mail,Factory,cfg,delivery_id)
+  return upload_dict(item)
+ @app.get('/api/uploads/{ident}/download')
+ def download_upload(ident:str,u=Depends(current),s=Depends(session_db)):
+  from urllib.parse import quote
+  item=upload_for_user(ident,u,s)
+  if digest_bytes(item.content)!=item.sha256:raise HTTPException(503,'Upload integrity check failed')
+  return Response(item.content,media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(item.filename),'Cache-Control':'no-store'})
+ @app.get('/api/uploads/{ident}/preview')
+ def preview_upload(ident:str,u=Depends(current),s=Depends(session_db)):
+  from uploads import safe_preview
+  item=upload_for_user(ident,u,s)
+  if item.media_type not in ('image/png','image/jpeg'):raise HTTPException(404,'Preview not available')
+  if digest_bytes(item.content)!=item.sha256:raise HTTPException(503,'Upload integrity check failed')
+  try:preview=safe_preview(item.content)
+  except Exception:raise HTTPException(422,'Preview unavailable')
+  return Response(preview,media_type='image/png',headers={'Content-Disposition':'inline; filename="preview.png"','Cache-Control':'no-store'})
+ @app.get('/api/notification-preferences')
+ def notification_preferences(u=Depends(current),s=Depends(session_db)):
+  pref=s.get(NotificationPreference,u.id);return {key:getattr(pref,key) if pref else True for key in ('item_email','upload_in_app','daily_in_app','agenda_email','task_email')}
+ @app.put('/api/notification-preferences')
+ def update_notification_preferences(body:NotificationPreferencesInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s);pref=s.get(NotificationPreference,u.id)
+  if not pref:pref=NotificationPreference(user_id=u.id);s.add(pref)
+  values=body.model_dump(exclude_none=True)
+  if 'item_email' in values:pref.item_email=values['item_email'];pref.agenda_email=values['item_email'];pref.task_email=values['item_email']
+  for key in ('upload_in_app','daily_in_app','agenda_email','task_email'):
+   if key in values:setattr(pref,key,values[key])
+  return {key:getattr(pref,key) for key in ('item_email','upload_in_app','daily_in_app','agenda_email','task_email')}
  @app.get('/api/notifications')
- def notifications(u=Depends(current),s=Depends(session_db)):
-  return [{'id':n.id,'message':n.message,'read':n.read,'created':n.created} for n in s.scalars(select(Notification).where(Notification.user_id==u.id).order_by(Notification.created.desc()).limit(30))]
+ def notifications(page:int=Query(1,ge=1,le=10000),u=Depends(current),s=Depends(session_db)):
+  result=[]
+  for n in s.scalars(select(Notification).where(Notification.user_id==u.id).order_by(Notification.created.desc()).offset((page-1)*30).limit(30)):
+   history=s.scalar(select(ItemReminderHistory).where(ItemReminderHistory.notification_id==n.id,ItemReminderHistory.user_id==u.id))
+   delivery=s.get(Delivery,history.delivery_id if history else n.delivery_id) if (history or n.delivery_id) else None
+   state=None
+   if delivery and history:
+    source=s.get(AgendaItem if history.item_type=='agenda' else Task,history.item_id)
+    active=bool(not history.cancelled and source and source.user_id==u.id and (source.status in ('open','in_progress') if history.item_type=='agenda' else not source.done) and source.reminder_minutes==history.reminder_minutes and getattr(source,'scheduled_at' if history.event_type=='scheduled' else 'deadline')==history.event_at)
+    from item_reminders import recipient_for
+    pref=s.get(NotificationPreference,u.id)
+    status=('provider_accepted' if delivery.sent else ('cancelled_or_in_flight' if not active and history.lease_token else ('cancelled' if not active else ('in_flight' if history.lease_token else ('review_required' if delivery.recipient!=recipient_for(u) else ('muted' if pref and not getattr(pref,history.item_type+'_email') else ('failed' if delivery.attempts else 'queued')))))))
+    state={'status':status,'attempts':delivery.attempts,'id':delivery.id,'retryable':bool(u.role=='admin' and cfg.mail_backend=='resend' and status=='failed' and delivery.attempts<10 and delivery.created>=time.time()-20*3600),'kind':'item'}
+   elif delivery:
+    status=('provider_accepted' if delivery.processed_backend=='resend' else 'processed_'+delivery.processed_backend if delivery.sent and delivery.processed_backend else 'processed_unverified' if delivery.sent else 'in_flight' if delivery.lease_until and delivery.lease_until>time.time() else 'failed' if delivery.attempts else 'queued')
+    from reminders import KIGALI
+    eligible_kind=delivery.id.startswith('upload-') or delivery.id=='sike-daily-'+datetime.now(KIGALI).date().isoformat()
+    state={'status':status,'attempts':delivery.attempts,'id':delivery.id,'retryable':bool(u.role=='admin' and cfg.mail_backend=='resend' and status=='failed' and delivery.attempts<10 and delivery.created>=time.time()-20*3600 and eligible_kind),'kind':'other'}
+   result.append({'id':n.id,'message':n.message,'read':n.read,'created':n.created,'delivery':state})
+  return result
+ @app.get('/api/notifications/{ident}/delivery-history')
+ def notification_delivery_history(ident:str,u=Depends(current),s=Depends(session_db)):
+  note=s.get(Notification,ident)
+  if not note or note.user_id!=u.id:raise HTTPException(404,'Notification not found')
+  if not note.delivery_id:
+   return {'available':False,'reason':'No delivery link was recorded for this notification; past delivery cannot be reconstructed.','events':[]}
+  events=s.scalars(select(DeliveryAttempt).where(DeliveryAttempt.delivery_id==note.delivery_id).order_by(DeliveryAttempt.started.desc()).limit(100))
+  rows=[{'started':x.started,'finished':x.finished,'status':x.status,'backend':x.backend,'attempt_number':x.attempt_number} for x in events]
+  return {'available':bool(rows),'reason':None if rows else 'No per-attempt history was recorded; past delivery cannot be reconstructed.','events':rows}
+ @app.post('/api/admin/studio-deliveries/{ident}/retry')
+ def retry_studio_delivery(ident:str,bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
+  # The caller must have their own linked notification; no cross-account lookup.
+  note=s.scalar(select(Notification).where(Notification.user_id==u.id,Notification.delivery_id==ident))
+  from reminders import KIGALI,DESTINATION
+  if not note or not (ident.startswith('upload-') or ident=='sike-daily-'+datetime.now(KIGALI).date().isoformat()):raise HTTPException(404,'Studio notification not found')
+  delivery=s.get(Delivery,ident);now=time.time()
+  if (cfg.mail_backend!='resend' or not delivery or delivery.recipient!=DESTINATION or delivery.sent or not 1<=delivery.attempts<10 or
+      delivery.created<now-20*3600 or delivery.created>now or (delivery.lease_until and delivery.lease_until>now)):
+   raise HTTPException(409,'Delivery is not eligible for safe retry')
+  audit(s,u,'Studio notification retry requested');s.commit()
+  bg.add_task(flush_mail,Factory,cfg,ident)
+  return {'ok':True,'message':'Retry requested; provider acceptance is not inbox delivery.'}
+ @app.post('/api/admin/item-reminders/{ident}/retry')
+ def retry_item_notification(ident:str,bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
+  from item_reminders import lock_items,eligible,run_item_reminders
+  lock_items(s)
+  history=s.scalar(select(ItemReminderHistory).where(ItemReminderHistory.delivery_id==ident,ItemReminderHistory.user_id==u.id))
+  if not history:raise HTTPException(404,'Reminder not found')
+  delivery=s.get(Delivery,ident)
+  if (cfg.mail_backend!='resend' or not delivery or delivery.sent or history.cancelled or
+      delivery.attempts<1 or delivery.attempts>=10 or delivery.created<time.time()-20*3600 or
+      (history.lease_until and history.lease_until>time.time()) or not eligible(s,history,delivery)):
+   raise HTTPException(409,'Reminder is not eligible for safe retry')
+  audit(s,u,'Item reminder retry requested');s.commit()
+  bg.add_task(run_item_reminders,engine,cfg,None,ident)
+  return {'ok':True,'message':'Retry requested; check delivery status. Provider acceptance is not inbox delivery.'}
  @app.post('/api/notifications/{ident}/read')
  def read_notification(ident:str,u=Depends(current),s=Depends(session_db)):
   n=s.get(Notification,ident)
   if not n or n.user_id!=u.id:raise HTTPException(404,'Notification not found')
   n.read=True;return {'ok':True}
+ @app.post('/api/notifications/{ident}/unread')
+ def unread_notification(ident:str,u=Depends(current),s=Depends(session_db)):
+  n=s.get(Notification,ident)
+  if not n or n.user_id!=u.id:raise HTTPException(404,'Notification not found')
+  n.read=False;return {'ok':True}
  # ORIGINAL SOURCE VAULT: no editing or deletion endpoints exist. Reads are admin-only.
  @app.get('/api/catalog')
  def catalog(u=Depends(admin),s=Depends(session_db)):
@@ -322,18 +537,35 @@ def create_app(config=None):
   p=project_record(s,ident,u);audit(s,u,'Project deleted: '+p.title);s.delete(p);return {'ok':True}
  @app.post('/api/tasks')
  def task(body:TaskInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s)
   if not body.title.strip():raise HTTPException(400,'Task cannot be blank')
-  s.add(Task(user_id=u.id,title=body.title,done=body.done));audit(s,u,'Task created');return {'ok':True}
+  validate_reminder_dates(body);t=Task(user_id=u.id,**body.model_dump());s.add(t);s.flush();audit(s,u,'Task created');return {'ok':True,'id':t.id}
+ @app.put('/api/tasks/{ident}')
+ def edit_task(ident:str,body:TaskInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s);t=s.get(Task,ident)
+  if not t or t.user_id!=u.id:raise HTTPException(404,'Task not found')
+  if not body.title.strip():raise HTTPException(400,'Task cannot be blank')
+  validate_reminder_dates(body)
+  for key,value in body.model_dump().items():setattr(t,key,value)
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,t,'task');return {'ok':True}
  @app.patch('/api/tasks/{ident}')
  def toggle_task(ident:str,u=Depends(current),s=Depends(session_db)):
-  t=s.get(Task,ident)
+  from item_reminders import lock_items
+  lock_items(s);t=s.get(Task,ident)
   if not t or t.user_id!=u.id:raise HTTPException(404,'Task not found')
-  t.done=not t.done;return {'ok':True}
+  t.done=not t.done
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,t,'task');return {'ok':True}
  @app.delete('/api/tasks/{ident}')
  def delete_task(ident:str,u=Depends(current),s=Depends(session_db)):
-  t=s.get(Task,ident)
+  from item_reminders import lock_items
+  lock_items(s);t=s.get(Task,ident)
   if not t or t.user_id!=u.id:raise HTTPException(404,'Task not found')
-  s.delete(t);return {'ok':True}
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,t,'task',deleted=True);s.delete(t);return {'ok':True}
  @app.post('/api/pins/{ident}')
  def pin_block(ident:int,u=Depends(admin),s=Depends(session_db)):
   if not s.get(Block,ident):raise HTTPException(404,'Original block not found')
@@ -447,7 +679,7 @@ def create_app(config=None):
   audit(s,u,'Email outbox retry requested');s.commit();bg.add_task(flush_mail,Factory,cfg);return {'ok':True}
  @app.get('/api/account/summary')
  def account_summary(u=Depends(current),s=Depends(session_db)):
-  return {'sessions':s.scalar(select(func.count()).select_from(Session).where(Session.user_id==u.id,Session.expires>time.time())),'blocks':s.scalar(select(func.count()).select_from(Block)) if u.role=='admin' else 0,'audit':[{'action':a.action,'created':a.created} for a in s.scalars(select(Audit).where(Audit.user_id==u.id).order_by(Audit.created.desc()).limit(35))]}
+  return {'database':'PostgreSQL' if engine.dialect.name=='postgresql' else 'SQLite','sources':s.scalar(select(func.count()).select_from(Document)) if u.role=='admin' else 0,'sessions':s.scalar(select(func.count()).select_from(Session).where(Session.user_id==u.id,Session.expires>time.time())),'blocks':s.scalar(select(func.count()).select_from(Block)) if u.role=='admin' else 0,'audit':[{'action':a.action,'created':a.created} for a in s.scalars(select(Audit).where(Audit.user_id==u.id).order_by(Audit.created.desc()).limit(35))]}
  @app.get('/api/export')
  def export(u=Depends(current),s=Depends(session_db)):
   data=workspace(u,s);data['profile']={'email':u.email,'display_name':s.get(Profile,u.id).display_name,'bio':s.get(Profile,u.id).bio};return JSONResponse(data,headers={'Content-Disposition':'attachment; filename="sikestudio-workspace.json"'})

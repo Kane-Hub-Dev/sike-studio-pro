@@ -92,6 +92,9 @@ class Task(Base):
  user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
  title:Mapped[str]=mapped_column(String(300))
  done:Mapped[bool]=mapped_column(Boolean,default=False)
+ scheduled_at:Mapped[str]=mapped_column(String(16),default='')
+ deadline:Mapped[str]=mapped_column(String(16),default='')
+ reminder_minutes:Mapped[int]=mapped_column(Integer,default=30)
  created:Mapped[float]=mapped_column(Float,default=time.time)
 class Bookmark(Base):
  __tablename__='bookmarks'
@@ -124,6 +127,7 @@ class Notification(Base):
  id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
  user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
  message:Mapped[str]=mapped_column(Text)
+ delivery_id:Mapped[str|None]=mapped_column(ForeignKey('mail_outbox.id'),nullable=True)
  read:Mapped[bool]=mapped_column(Boolean,default=False)
  created:Mapped[float]=mapped_column(Float,default=time.time)
 class Delivery(Base):
@@ -134,4 +138,87 @@ class Delivery(Base):
  body:Mapped[str]=mapped_column(Text)
  sent:Mapped[bool]=mapped_column(Boolean,default=False)
  attempts:Mapped[int]=mapped_column(Integer,default=0)
+ processed_backend:Mapped[str|None]=mapped_column(String(20),nullable=True)
+ lease_token:Mapped[str|None]=mapped_column(String(64),nullable=True)
+ lease_until:Mapped[float|None]=mapped_column(Float,nullable=True)
  created:Mapped[float]=mapped_column(Float,default=time.time)
+
+class AgendaItem(Base):
+ __tablename__='agenda_items'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
+ title:Mapped[str]=mapped_column(String(300))
+ description:Mapped[str]=mapped_column(Text,default='')
+ scheduled_at:Mapped[str]=mapped_column(String(16),default='')
+ deadline:Mapped[str]=mapped_column(String(16),default='')
+ priority:Mapped[str]=mapped_column(String(20),default='normal')
+ status:Mapped[str]=mapped_column(String(20),default='open')
+ project_id:Mapped[str|None]=mapped_column(ForeignKey('user_projects.id'),nullable=True)
+ notes:Mapped[str]=mapped_column(Text,default='')
+ reminder_minutes:Mapped[int]=mapped_column(Integer,default=0)
+ created:Mapped[float]=mapped_column(Float,default=time.time)
+ updated:Mapped[float]=mapped_column(Float,default=time.time)
+
+class DailyReminder(Base):
+ __tablename__='daily_reminders'
+ day:Mapped[str]=mapped_column(String(10),primary_key=True)
+ delivery_id:Mapped[str]=mapped_column(ForeignKey('mail_outbox.id'),unique=True)
+ created:Mapped[float]=mapped_column(Float,default=time.time)
+
+class WorkspaceUpload(Base):
+ __tablename__='workspace_uploads'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
+ project_id:Mapped[str|None]=mapped_column(ForeignKey('user_projects.id'),nullable=True)
+ filename:Mapped[str]=mapped_column(String(180))
+ media_type:Mapped[str]=mapped_column(String(80))
+ size:Mapped[int]=mapped_column(Integer)
+ sha256:Mapped[str]=mapped_column(String(64))
+ content:Mapped[bytes]=mapped_column(LargeBinary)
+ request_key:Mapped[str]=mapped_column(String(80))
+ created:Mapped[float]=mapped_column(Float,default=time.time)
+ __table_args__=(UniqueConstraint('user_id','request_key',name='uq_workspace_upload_request'),)
+
+class SchedulerRun(Base):
+ __tablename__='scheduler_runs'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ job:Mapped[str]=mapped_column(String(40))
+ started:Mapped[float]=mapped_column(Float,default=time.time,index=True)
+ finished:Mapped[float|None]=mapped_column(Float,nullable=True)
+ status:Mapped[str]=mapped_column(String(20),default='running')
+
+class ItemReminderHistory(Base):
+ __tablename__='item_reminder_history'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True)
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
+ item_type:Mapped[str]=mapped_column(String(12))
+ item_id:Mapped[str]=mapped_column(String(64))
+ event_type:Mapped[str]=mapped_column(String(12))
+ event_at:Mapped[str]=mapped_column(String(16))
+ reminder_minutes:Mapped[int]=mapped_column(Integer)
+ notification_id:Mapped[str]=mapped_column(ForeignKey('notifications.id'))
+ delivery_id:Mapped[str]=mapped_column(ForeignKey('mail_outbox.id'),unique=True)
+ cancelled:Mapped[bool]=mapped_column(Boolean,default=False)
+ lease_token:Mapped[str|None]=mapped_column(String(64),nullable=True)
+ lease_until:Mapped[float|None]=mapped_column(Float,nullable=True)
+ created:Mapped[float]=mapped_column(Float,default=time.time)
+
+class NotificationPreference(Base):
+ __tablename__='notification_preferences'
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),primary_key=True)
+ item_email:Mapped[bool]=mapped_column(Boolean,default=True)
+ upload_in_app:Mapped[bool]=mapped_column(Boolean,default=True)
+ daily_in_app:Mapped[bool]=mapped_column(Boolean,default=True)
+ agenda_email:Mapped[bool]=mapped_column(Boolean,default=True)
+ task_email:Mapped[bool]=mapped_column(Boolean,default=True)
+
+class DeliveryAttempt(Base):
+ __tablename__='delivery_attempts'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ # No FK: attempt logging must not wait on an outbox row locked by a sender.
+ delivery_id:Mapped[str]=mapped_column(String(64),index=True)
+ started:Mapped[float]=mapped_column(Float,default=time.time)
+ finished:Mapped[float|None]=mapped_column(Float,nullable=True)
+ status:Mapped[str]=mapped_column(String(32))
+ backend:Mapped[str]=mapped_column(String(20))
+ attempt_number:Mapped[int|None]=mapped_column(Integer,nullable=True)

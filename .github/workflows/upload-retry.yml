@@ -1,0 +1,30 @@
+# Disabled until staging, sender and inbox verification have succeeded.
+name: SIKE upload mail retry
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  retry:
+    if: ${{ vars.SIKE_UPLOAD_RETRY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Retry eligible recent upload mail
+        env:
+          DATABASE_URL: ${{ secrets.SIKE_SCHEDULE_DATABASE_URL }}
+          RESEND_API_KEY: ${{ secrets.SIKE_SCHEDULE_RESEND_API_KEY }}
+          RESEND_FROM: ${{ secrets.SIKE_SCHEDULE_RESEND_FROM }}
+          SIKE_PRODUCTION: '1'
+          SIKE_COOKIE_SECURE: '1'
+          PUBLIC_BASE_URL: 'https://sikestudio.me'
+          MAIL_BACKEND: 'resend'
+          SIKE_DATA_DIR: ${{ runner.temp }}/sike
+        run: python manage.py upload-retry

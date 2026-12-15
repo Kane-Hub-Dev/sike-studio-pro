@@ -27,6 +27,7 @@ class Config:
     resend_from: str = ""
     setup_key: str = ""
     render_host: str = ""
+    reminder_owner_email: str = ""
 
     @classmethod
     def env(cls):
@@ -61,6 +62,7 @@ class Config:
             resend_from=os.getenv("RESEND_FROM", ""),
             setup_key=os.getenv("SIKE_SETUP_KEY", ""),
             render_host=os.getenv("SIKE_RENDER_HOST", "").strip().lower(),
+            reminder_owner_email=os.getenv("SIKE_REMINDER_OWNER_EMAIL", "").strip().lower(),
         )
 
     def validate(self):

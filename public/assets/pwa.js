@@ -7,7 +7,7 @@
  button.className='install-trigger'; button.type='button'; button.textContent='Install app ↗';
  button.setAttribute('aria-label','Install SIKE STUDIO');
  const dialog=document.createElement('dialog'); dialog.className='install-dialog';
- dialog.innerHTML='<div class="install-mark"><img src="/assets/icon-192.png" alt=""></div><span class="install-kicker">YOUR STUDIO, CLOSER</span><h2>INSTALL SIKE STUDIO</h2><p>Your creative workspace. Ready whenever you are.</p><p class="install-instructions" hidden></p><div class="install-actions"><button class="btn primary" type="button" data-install>Install SIKE STUDIO</button><button class="btn ghost" type="button" data-later>Maybe later</button></div>';
+ dialog.innerHTML='<div class="install-mark"><img src="/assets/sike-icon-192.png" alt=""></div><span class="install-kicker">YOUR STUDIO, CLOSER</span><h2>INSTALL SIKE STUDIO</h2><p>Your creative workspace. Ready whenever you are.</p><p class="install-instructions" hidden></p><div class="install-actions"><button class="btn primary" type="button" data-install>Install SIKE STUDIO</button><button class="btn ghost" type="button" data-later>Maybe later</button></div>';
  document.body.append(button,dialog);
  const instructions=dialog.querySelector('.install-instructions'), install=dialog.querySelector('[data-install]');
  function open(){
