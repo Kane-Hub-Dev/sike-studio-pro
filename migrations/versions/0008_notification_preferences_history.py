@@ -7,6 +7,10 @@ branch_labels=None
 depends_on=None
 
 def upgrade():
+ # Alembic creates a VARCHAR(32) version column; widen it before stamping
+ # this revision without changing the already-published revision identifier.
+ if op.get_bind().dialect.name=='postgresql':
+  op.execute('ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)')
  op.add_column('mail_outbox',sa.Column('lease_token',sa.String(64),nullable=True))
  op.add_column('mail_outbox',sa.Column('lease_until',sa.Float,nullable=True))
  for name in ('upload_in_app','daily_in_app','agenda_email','task_email'):
