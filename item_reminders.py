@@ -1,11 +1,12 @@
 """Externally triggered, database-serialized in-app reminder processing."""
 import hashlib
 import time
+import secrets
 from datetime import datetime,timedelta
-from sqlalchemy import select,text
+from sqlalchemy import select,text,or_
 from sqlalchemy.orm import sessionmaker
-from models import AgendaItem,Task,User,Notification,ItemReminderHistory,SchedulerRun,Delivery
-from reminders import KIGALI
+from models import AgendaItem,Task,User,Notification,ItemReminderHistory,SchedulerRun,Delivery,NotificationPreference
+from reminders import KIGALI,DESTINATION
 
 
 def lock_items(session):
@@ -29,7 +30,25 @@ def cancel_invalid(session, item, kind, deleted=False):
             history.cancelled=True
 
 
-def run_item_reminders(engine, config, now=None):
+def recipient_for(owner):
+    # Members' private work remains private to the member. Admin work goes to
+    # the studio inbox, not necessarily the administrator's login address.
+    return DESTINATION if owner.role=='admin' else owner.email
+
+
+def eligible(session,history,delivery):
+    model=AgendaItem if history.item_type=='agenda' else Task
+    item=session.get(model,history.item_id);owner=session.get(User,history.user_id)
+    if not item or item.user_id!=history.user_id or not owner or not owner.active or not owner.verified:return False
+    if (history.item_type=='agenda' and item.status not in ('open','in_progress')) or (history.item_type=='task' and item.done):return False
+    if item.reminder_minutes!=history.reminder_minutes or getattr(item,'scheduled_at' if history.event_type=='scheduled' else 'deadline')!=history.event_at:return False
+    pref=session.get(NotificationPreference,owner.id)
+    if pref and not pref.item_email:return False
+    # Never change a previously attempted payload under the same provider key.
+    return recipient_for(owner)==delivery.recipient
+
+
+def run_item_reminders(engine, config, now=None, only_delivery_id=None):
     if config.mail_backend != 'resend':
         raise ValueError('Item reminder delivery requires Resend idempotency.')
     from mailer import _send_resend
@@ -58,29 +77,55 @@ def run_item_reminders(engine, config, now=None):
                         if s.get(ItemReminderHistory,key):continue
                         note=Notification(user_id=item.user_id,message=f'{kind.title()} reminder: {item.title} · {event_type} {event_at.replace("T"," ")} (Africa/Kigali)')
                         owner=s.get(User,item.user_id)
-                        delivery=Delivery(id='item-'+key[:59],created=now.timestamp(),recipient=owner.email,subject='SIKE STUDIO: '+kind+' reminder',body=f'{kind.title()} reminder: {item.title}\n{event_type.title()}: {event_at.replace("T"," ")} (Africa/Kigali)\n\nSign in: {config.public_url}/#agenda\n')
-                        s.add_all([note,delivery]);s.flush()
+                        delivery=Delivery(id='item-'+key[:59],created=now.timestamp(),recipient=recipient_for(owner),subject='SIKE STUDIO: '+kind+' reminder',body=f'{kind.title()} reminder: {item.title}\n{event_type.title()}: {event_at.replace("T"," ")} (Africa/Kigali)\n\nSign in: {config.public_url}/#agenda\n')
+                        s.add(delivery);s.flush();note.delivery_id=delivery.id;s.add(note);s.flush()
                         s.add(ItemReminderHistory(id=key,user_id=item.user_id,item_type=kind,item_id=item.id,event_type=event_type,event_at=event_at,reminder_minutes=item.reminder_minutes,notification_id=note.id,delivery_id=delivery.id));count+=1
             s.flush()
-            failed=False
-            # Mail can only be sent under this same lock after rechecking the
-            # current item. Generic outbox retries explicitly exclude item IDs.
-            query=select(ItemReminderHistory,Delivery).join(Delivery,ItemReminderHistory.delivery_id==Delivery.id).where(Delivery.sent==False,Delivery.attempts<10,Delivery.created>=now.timestamp()-20*3600,Delivery.created<=now.timestamp(),ItemReminderHistory.cancelled==False)
-            attempted=0
-            for history,delivery in s.execute(query.order_by(Delivery.created)).all():
-                if attempted>=50:break
-                model=AgendaItem if history.item_type=='agenda' else Task
-                item=s.get(model,history.item_id);owner=s.get(User,history.user_id)
-                if not item or item.user_id!=history.user_id or not owner or not owner.active or not owner.verified:continue
-                if (history.item_type=='agenda' and item.status not in ('open','in_progress')) or (history.item_type=='task' and item.done):continue
-                if item.reminder_minutes!=history.reminder_minutes or getattr(item,history.event_type+'_at' if history.event_type=='scheduled' else 'deadline')!=history.event_at:continue
-                if owner.email!=delivery.recipient:continue
-                attempted+=1;delivery.attempts+=1
-                try:
-                    _send_resend(delivery,config)
-                    delivery.sent=True;delivery.body='[Accepted by provider]'
-                except Exception:
-                    failed=True
+        failed=False
+        seen=set()
+        # Only the claim and state validation hold the database lock. Network
+        # requests happen after the transaction commits, so edits remain usable.
+        for _ in range(50):
+            token=secrets.token_hex(24);claimed=None
+            with factory.begin() as s:
+                lock_items(s)
+                lease_now=time.time()
+                query=select(ItemReminderHistory,Delivery).join(Delivery,ItemReminderHistory.delivery_id==Delivery.id).where(
+                    Delivery.sent==False,Delivery.attempts<10,
+                    Delivery.created>=now.timestamp()-20*3600,Delivery.created<=now.timestamp(),
+                    ItemReminderHistory.cancelled==False,
+                    or_(ItemReminderHistory.lease_until==None,ItemReminderHistory.lease_until<lease_now))
+                if only_delivery_id:query=query.where(Delivery.id==only_delivery_id)
+                for history,delivery in s.execute(query.order_by(Delivery.created)).all():
+                    if history.id in seen or not eligible(s,history,delivery):continue
+                    history.lease_token=token;history.lease_until=lease_now+120
+                    delivery.attempts+=1;claimed=(history.id,delivery);seen.add(history.id);break
+            if not claimed:break
+            history_id,delivery=claimed
+            # A cancellation between claim and this check prevents the request.
+            # Once a request starts, the provider may accept it even if the user
+            # completes the item concurrently; an HTTP request cannot be recalled.
+            with factory.begin() as s:
+                lock_items(s)
+                history=s.get(ItemReminderHistory,history_id);current=s.get(Delivery,delivery.id)
+                ready=bool(history and current and history.lease_token==token and
+                           history.lease_until>time.time() and not current.sent and
+                           not history.cancelled and eligible(s,history,current))
+                if not ready and history and history.lease_token==token:
+                    history.lease_token=None;history.lease_until=None
+            if not ready:continue
+            accepted=False
+            try:
+                _send_resend(delivery,config);accepted=True
+            except Exception:
+                failed=True
+            with factory.begin() as s:
+                lock_items(s)
+                history=s.get(ItemReminderHistory,history_id);current=s.get(Delivery,delivery.id)
+                if accepted and current:
+                    current.sent=True;current.processed_backend='resend';current.body='[Accepted by provider]'
+                if history and history.lease_token==token:
+                    history.lease_token=None;history.lease_until=None
         if failed:raise RuntimeError('One or more item reminder emails failed; inspect delivery history.')
         status='success';return count
     finally:

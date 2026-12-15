@@ -4,6 +4,7 @@ import json
 import logging
 import smtplib
 import ssl
+import time
 from urllib.request import Request, urlopen
 
 from sqlalchemy import select
@@ -55,6 +56,11 @@ def flush_mail(factory, config, delivery_id=None):
         # Item reminder messages require source-item validation under the item lock.
         # Never send them via the generic outbox flusher.
         query = select(Delivery).where(Delivery.sent == False, Delivery.attempts < 10, ~Delivery.id.like('item-%'))
+        # Never replay uncertain old messages after provider idempotency expires.
+        if config.mail_backend == 'resend':
+            query = query.where(Delivery.created >= time.time() - 20*3600)
+        else:
+            query = query.where(Delivery.attempts == 0)
         if delivery_id is not None:
             query = query.where(Delivery.id == delivery_id)
         rows = session.scalars(query.order_by(Delivery.created).limit(50).with_for_update(skip_locked=True)).all()
@@ -93,6 +99,7 @@ def flush_mail(factory, config, delivery_id=None):
                 else:
                     raise RuntimeError("Unsupported email backend.")
                 item.sent = True
+                item.processed_backend = config.mail_backend
                 item.body = "[Delivered; token removed from outbox]"
             except Exception:
                 # Never log email bodies, reset tokens, addresses or credentials.

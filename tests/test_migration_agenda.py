@@ -23,3 +23,26 @@ def test_upgrade_existing_vault_to_agenda_schema(tmp_path):
         assert connection.scalar(select(func.count()).select_from(Document))==11
     seed(engine)
     engine.dispose()
+
+
+def test_upgrade_leases_preserves_attempted_recipient(tmp_path):
+    from sqlalchemy import text
+    engine=engine_for('sqlite:///'+str(tmp_path/'old-notifications.sqlite3'))
+    cfg=Config('alembic.ini');cfg.set_main_option('script_location',str(Path('migrations').resolve()))
+    with engine.begin() as conn:
+        cfg.attributes['connection']=conn;command.upgrade(cfg,'0006_item_reminders')
+    seed(engine)
+    with engine.begin() as c:
+        for uid,role in [('a','admin'),('m','member')]:
+            c.execute(text("INSERT INTO platform_users(id,email,password,role,verified,active,created,updated) VALUES (:id,:email,'hash',:role,1,1,1,1)"),{'id':uid,'email':uid+'@example.com','role':role})
+        for ident,uid,attempts in [('fresh','a',0),('uncertain','a',1),('private','m',0)]:
+            c.execute(text("INSERT INTO mail_outbox(id,recipient,subject,body,sent,attempts,created) VALUES (:id,:email,'s','b',0,:attempts,1)"),{'id':ident,'email':uid+'@example.com','attempts':attempts})
+            c.execute(text("INSERT INTO notifications(id,user_id,message,read,created) VALUES (:id,:uid,'n',0,1)"),{'id':'n-'+ident,'uid':uid})
+            c.execute(text("INSERT INTO item_reminder_history(id,user_id,item_type,item_id,event_type,event_at,reminder_minutes,notification_id,delivery_id,cancelled,created) VALUES (:id,:uid,'task','t','deadline','2040-01-01T10:00',30,:note,:id,0,1)"),{'id':ident,'uid':uid,'note':'n-'+ident})
+    migrate(engine)
+    with engine.connect() as c:
+        rows=dict(c.execute(text('SELECT id,recipient FROM mail_outbox')).all())
+        assert rows=={'fresh':'sike.studiohub@gmail.com','uncertain':'a@example.com','private':'m@example.com'}
+        assert {'lease_token','lease_until'}.issubset({col['name'] for col in inspect(c).get_columns('item_reminder_history')})
+        assert c.scalar(select(func.count()).select_from(Block))==169
+    engine.dispose()

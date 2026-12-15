@@ -57,7 +57,7 @@ def queue_daily(engine, now=None, owner_email=None):
         session.add(Delivery(id=ident, recipient=DESTINATION, subject=SUBJECT, body=reminder_text(session,now,owner.id)))
         session.flush()
         session.add(DailyReminder(day=day, delivery_id=ident))
-        session.add(Notification(user_id=owner.id,message='Daily work digest queued for '+day+' (Africa/Kigali).'))
+        session.add(Notification(user_id=owner.id,message='Daily work digest queued for '+day+' (Africa/Kigali).',delivery_id=ident))
     return True
 
 

@@ -127,6 +127,7 @@ class Notification(Base):
  id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
  user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
  message:Mapped[str]=mapped_column(Text)
+ delivery_id:Mapped[str|None]=mapped_column(ForeignKey('mail_outbox.id'),nullable=True)
  read:Mapped[bool]=mapped_column(Boolean,default=False)
  created:Mapped[float]=mapped_column(Float,default=time.time)
 class Delivery(Base):
@@ -137,6 +138,7 @@ class Delivery(Base):
  body:Mapped[str]=mapped_column(Text)
  sent:Mapped[bool]=mapped_column(Boolean,default=False)
  attempts:Mapped[int]=mapped_column(Integer,default=0)
+ processed_backend:Mapped[str|None]=mapped_column(String(20),nullable=True)
  created:Mapped[float]=mapped_column(Float,default=time.time)
 
 class AgendaItem(Base):
@@ -195,4 +197,11 @@ class ItemReminderHistory(Base):
  notification_id:Mapped[str]=mapped_column(ForeignKey('notifications.id'))
  delivery_id:Mapped[str]=mapped_column(ForeignKey('mail_outbox.id'),unique=True)
  cancelled:Mapped[bool]=mapped_column(Boolean,default=False)
+ lease_token:Mapped[str|None]=mapped_column(String(64),nullable=True)
+ lease_until:Mapped[float|None]=mapped_column(Float,nullable=True)
  created:Mapped[float]=mapped_column(Float,default=time.time)
+
+class NotificationPreference(Base):
+ __tablename__='notification_preferences'
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),primary_key=True)
+ item_email:Mapped[bool]=mapped_column(Boolean,default=True)

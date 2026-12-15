@@ -269,6 +269,8 @@ def test_workspace_upload_validation_isolation_and_idempotency(platform,monkeypa
  headers={**mh,'Content-Type':'text/plain','Idempotency-Key':'1234567890abcdef'}
  r=member.post('/api/uploads?filename=notes.txt',content=b'Exact private text',headers=headers);assert r.status_code==200,r.text
  ident=r.json()['id'];assert member.get('/api/uploads/'+ident+'/download').content==b'Exact private text'
+ notice=next(n for n in member.get('/api/notifications').json() if n['message']=='File uploaded: notes.txt')
+ assert notice['delivery']['status']=='processed_file' and notice['delivery']['id']=='upload-'+ident
  assert visitor.get('/api/uploads/'+ident+'/download').status_code==401
  assert c.get('/api/uploads/'+ident+'/download').status_code==200
  assert member.get('/api/uploads?scope=all').status_code==403
@@ -458,3 +460,134 @@ def test_item_retry_and_deduplicated_provider_acceptance(platform,monkeypatch):
   assert [r.status for r in runs[-3:]]==['failed','success','success']
  notice=next(n for n in c.get('/api/notifications').json() if 'Retry stable key' in n['message'])
  assert notice['delivery']['status']=='provider_accepted'
+
+
+def test_lease_allows_edits_during_provider_call_and_prevents_parallel_send(platform,monkeypatch):
+ import threading
+ from concurrent.futures import ThreadPoolExecutor
+ from dataclasses import replace
+ from datetime import datetime,timezone
+ from models import Delivery
+ from reminders import DESTINATION
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ when=datetime(2093,4,2,7,30,tzinfo=timezone.utc)
+ task={'title':'Concurrent completion lease','deadline':'2093-04-02T10:00','reminder_minutes':30}
+ ident=c.post('/api/tasks',json=task,headers=h).json()['id']
+ entered=threading.Event();release=threading.Event();calls=[]
+ def slow(item,config):
+  calls.append((item.id,item.recipient));entered.set();assert release.wait(10)
+ monkeypatch.setattr(mailer,'_send_resend',slow)
+ with ThreadPoolExecutor(max_workers=2) as pool:
+  future=pool.submit(run_item_reminders,app.state.engine,config,when)
+  try:
+   assert entered.wait(10)
+   # A slow external request must not hold the item editing lock.
+   assert c.patch('/api/tasks/'+ident,headers=h).status_code==200
+   other=pool.submit(run_item_reminders,app.state.engine,config,when)
+   assert other.result(timeout=5)==0
+  finally:release.set()
+  future.result(timeout=10)
+ assert len(calls)==1 and calls[0][1]==DESTINATION
+ # An already started provider request cannot be recalled; report acceptance.
+ with app.state.factory() as s:assert s.get(Delivery,calls[0][0]).sent
+
+
+def test_notification_preference_is_account_scoped_and_suppresses_email(platform,monkeypatch):
+ from dataclasses import replace
+ from datetime import datetime,timezone
+ from models import Attempt
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:s.query(Attempt).delete()
+ member,mh,address,_=register_member(app,cfg)
+ assert member.get('/api/notification-preferences').json()['item_email'] is True
+ assert member.put('/api/notification-preferences',json={'item_email':False},headers=mh).status_code==200
+ assert c.get('/api/notification-preferences').json()['item_email'] is True
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ when=datetime(2092,4,2,7,30,tzinfo=timezone.utc);calls=[]
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append((item.id,item.recipient)))
+ task={'title':'Member opted out','deadline':'2092-04-02T10:00','reminder_minutes':30}
+ member.post('/api/tasks',json=task,headers=mh)
+ assert run_item_reminders(app.state.engine,config,when)==1 and not calls
+ note=next(n for n in member.get('/api/notifications').json() if 'Member opted out' in n['message'])
+ assert note['delivery']['status']=='muted'
+ assert member.put('/api/notification-preferences',json={'item_email':True},headers=mh).status_code==200
+ run_item_reminders(app.state.engine,config,when)
+ assert len(calls)==1 and calls[0][1]==address
+
+
+def test_interrupted_item_lease_expires_and_reuses_key(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from dataclasses import replace
+ from models import ItemReminderHistory,Delivery
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ when=datetime(2091,4,2,7,30,tzinfo=timezone.utc)
+ ident=c.post('/api/tasks',json={'title':'Interrupted item','deadline':'2091-04-02T10:00','reminder_minutes':30},headers=h).json()['id']
+ calls=[]
+ def interrupted(item,config):calls.append(item.id);raise KeyboardInterrupt()
+ monkeypatch.setattr(mailer,'_send_resend',interrupted)
+ with pytest.raises(KeyboardInterrupt):run_item_reminders(app.state.engine,config,when)
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ assert run_item_reminders(app.state.engine,config,when)==0 and len(calls)==1
+ with app.state.factory.begin() as s:
+  history=s.query(ItemReminderHistory).filter_by(item_id=ident).one();assert history.lease_token
+  history.lease_until=0
+ assert run_item_reminders(app.state.engine,config,when)==0
+ assert len(calls)==2 and calls[0]==calls[1]
+ with app.state.factory() as s:
+  history=s.query(ItemReminderHistory).filter_by(item_id=ident).one()
+  assert s.get(Delivery,history.delivery_id).sent and history.lease_token is None
+
+
+def test_admin_item_retry_authorization_and_stable_key(platform,monkeypatch):
+ from datetime import datetime,timedelta
+ from models import Attempt
+ from item_reminders import run_item_reminders
+ from reminders import KIGALI
+ import mailer
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:s.query(Attempt).delete()
+ member,mh,_,_=register_member(app,cfg)
+ monkeypatch.setattr(cfg,'mail_backend','resend')
+ now=datetime.now(KIGALI).replace(second=0,microsecond=0)
+ body={'title':'Admin retry security','deadline':(now+timedelta(minutes=30)).strftime('%Y-%m-%dT%H:%M'),'reminder_minutes':30}
+ c.post('/api/tasks',json=body,headers=h);calls=[]
+ def fail(item,config):calls.append(item.id);raise RuntimeError('temporary')
+ monkeypatch.setattr(mailer,'_send_resend',fail)
+ with pytest.raises(RuntimeError):run_item_reminders(app.state.engine,cfg,now)
+ note=next(x for x in c.get('/api/notifications').json() if 'Admin retry security' in x['message'])
+ delivery_id=note['delivery']['id']
+ assert member.post('/api/admin/item-reminders/'+delivery_id+'/retry',headers=mh).status_code==403
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ r=c.post('/api/admin/item-reminders/'+delivery_id+'/retry',headers=h);assert r.status_code==200,r.text
+ assert calls==[delivery_id,delivery_id]
+ assert c.post('/api/admin/item-reminders/'+delivery_id+'/retry',headers=h).status_code==409
+
+
+def test_admin_studio_delivery_retry_is_scoped_and_time_limited(platform,monkeypatch):
+ import time
+ from models import Attempt,Delivery,Notification
+ from reminders import DESTINATION
+ import mailer
+ app,c,h,cfg,_=platform
+ with app.state.factory.begin() as s:s.query(Attempt).delete()
+ member,mh,_,_=register_member(app,cfg)
+ monkeypatch.setattr(cfg,'mail_backend','resend');calls=[]
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ with app.state.factory.begin() as s:
+  owner=s.scalar(select(User).where(User.email=='admin@example.com'))
+  for suffix,created in [('fresh',time.time()-10),('old',time.time()-21*3600)]:
+   d=Delivery(id='upload-retry-'+suffix,recipient=DESTINATION,subject='test',body='content',attempts=1,created=created)
+   s.add(d);s.flush();s.add(Notification(user_id=owner.id,message='test '+suffix,delivery_id=d.id))
+ assert member.post('/api/admin/studio-deliveries/upload-retry-fresh/retry',headers=mh).status_code==403
+ assert c.post('/api/admin/studio-deliveries/upload-retry-old/retry',headers=h).status_code==409
+ assert c.post('/api/admin/studio-deliveries/upload-retry-fresh/retry',headers=h).status_code==200
+ assert calls==['upload-retry-fresh']
+ assert c.post('/api/admin/studio-deliveries/upload-retry-fresh/retry',headers=h).status_code==409
