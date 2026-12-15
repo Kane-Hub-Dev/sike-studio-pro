@@ -71,3 +71,20 @@ dialog::backdrop{background:#050507c9;backdrop-filter:blur(8px)}
 .source-tile small,.source-tile .vault-download,.vault-section-note{font-size:10px!important;line-height:1.5}
 .reader-top .overline{font-size:11px}
 @media(max-width:760px){.library-tools select{font-size:13px;min-height:44px}.content-card-footer button,.published-card .content-card-footer button{font-size:12px;min-height:44px}.side .nav-item{min-height:44px;font-size:13px}.icon-btn,.menu-btn{min-width:44px;min-height:44px}}
+/* SIKE experience: editorial scale and expressive workspace surfaces. */
+:root{--sike-space:clamp(20px,2.7vw,40px);--sike-outline:#ffffff20}
+body{font-size:16px}.page-heading h1{font-size:clamp(40px,5.2vw,76px);line-height:1.04}.page-heading>p{font-size:16px;max-width:68ch;line-height:1.8}
+.public-main .hero{min-height:560px}.public-main .hero h1{font-size:clamp(110px,14vw,210px)}
+.public-main .hero-art{background:radial-gradient(circle at 75% 20%,#ef1c123b,transparent 45%),linear-gradient(145deg,#251a1c,#101116);box-shadow:0 30px 80px #0009,inset 0 1px #ffffff18}
+.public-manifesto h2{font-size:clamp(42px,5.2vw,72px)}.public-manifesto>p{font-size:17px}
+.section-title h2,.panel-heading h3{font-size:clamp(20px,2vw,28px);letter-spacing:-.035em}.content-card h3,.source-tile h3{font-size:21px}.content-card p{font-size:15px}
+.nav-item{font-size:14px;min-height:44px}.btn{font-size:14px;min-height:46px}.side-label,.mini-label,.eyebrow,.overline{font-size:11px;line-height:1.5}
+.reader-body{font-size:20px;line-height:1.85}.reader-body pre{font-size:16px}.reader-body h2{color:#fff1d8}
+.studio-panel,.content-card,.source-tile,.resource-card{background:linear-gradient(145deg,#242127,#141519);border-color:var(--sike-outline);box-shadow:0 20px 50px #0003,inset 0 1px #ffffff0b}
+.agenda-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:start;gap:22px}.agenda-layout>div{min-width:0}.agenda-layout .studio-panel{padding:clamp(22px,3vw,36px)}.agenda-layout>div>.studio-panel+.studio-panel{margin-top:22px}.agenda-layout label{font-size:13px}.agenda-actions{display:flex;gap:8px;flex-wrap:wrap}.agenda-board .tabs{margin:15px 0 20px}.agenda-card{padding:22px 0;border-top:1px solid #ffffff1a}.agenda-card h3{font-size:21px;line-height:1.25;margin:12px 0;color:#f9f3e9}.agenda-card p{font-size:15px;line-height:1.65;color:#c2bbb2;white-space:pre-wrap;overflow-wrap:anywhere}.agenda-card-top{display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap;font-size:12px;color:#c4b4a6}.agenda-card .btn{min-height:40px}.agenda-page .settings-note{font-size:12px;color:#b8b0a8}
+@media (prefers-reduced-motion:no-preference){.logo-card.red{animation:sike-float 8s ease-in-out infinite}.content-card,.resource-card,.source-tile{transition:transform .35s cubic-bezier(.2,.8,.2,1),box-shadow .35s,border-color .35s}.nav-item,.tabs button{transition:background .2s,color .2s,transform .2s}.nav-item:hover{transform:translateX(3px)}@keyframes sike-float{0%,100%{transform:rotate(8deg) translateY(0)}50%{transform:rotate(8deg) translateY(-9px)}}}
+@media(max-width:900px){.agenda-layout{grid-template-columns:1fr}.public-main .hero{min-height:0}}
+@media(max-width:760px){.page-heading h1{font-size:clamp(38px,10vw,52px)}.page-heading>p,.public-manifesto>p{font-size:16px}.reader-body{font-size:17px}.reader-body pre{font-size:15px}.public-main .hero h1{font-size:clamp(80px,23vw,125px)}.nav-item{font-size:14px}.content-card h3,.source-tile h3{font-size:19px}.agenda-card .btn{flex:1}.agenda-layout .form-two{grid-template-columns:1fr}}
+.daily-history{margin:18px 0;border-block:1px solid #ffffff1a}.daily-history-row{display:flex;justify-content:space-between;gap:12px;padding:12px 0;font-size:13px;color:#d3c8bd}.daily-history-row+.daily-history-row{border-top:1px solid #ffffff12}
+.agenda-layout .form-two{grid-template-columns:repeat(2,minmax(0,1fr))}.agenda-layout label,.agenda-layout label>input,.agenda-layout label>select,.agenda-layout label>textarea{min-width:0;max-width:100%}
+@media(max-width:760px){.agenda-layout .form-two{grid-template-columns:minmax(0,1fr)}}

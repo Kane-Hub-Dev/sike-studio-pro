@@ -36,15 +36,12 @@ def _send_resend(item, config):
         response.read(4096)
 
 
-def flush_mail(factory, config):
+def flush_mail(factory, config, delivery_id=None):
     with factory.begin() as session:
-        rows = session.scalars(
-            select(Delivery)
-            .where(Delivery.sent == False, Delivery.attempts < 10)
-            .order_by(Delivery.created)
-            .limit(50)
-            .with_for_update(skip_locked=True)
-        ).all()
+        query = select(Delivery).where(Delivery.sent == False, Delivery.attempts < 10)
+        if delivery_id is not None:
+            query = query.where(Delivery.id == delivery_id)
+        rows = session.scalars(query.order_by(Delivery.created).limit(50).with_for_update(skip_locked=True)).all()
         for item in rows:
             item.attempts += 1
             try:

@@ -3,7 +3,7 @@ import json,time,secrets,hashlib,hmac,logging
 from pathlib import Path
 from urllib.parse import urlparse
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date,datetime
 from fastapi import FastAPI,Request,HTTPException,Depends,BackgroundTasks,Query
 from fastapi.responses import FileResponse,JSONResponse,Response,RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -40,6 +40,17 @@ class ProjectInput(Input):
 class TaskInput(Input):
  title:str=Field(min_length=1,max_length=300)
  done:bool=False
+class AgendaInput(Input):
+ title:str=Field(min_length=1,max_length=300)
+ description:str=Field(default='',max_length=5000)
+ scheduled_at:str=Field(default='',max_length=16)
+ deadline:str=Field(default='',max_length=16)
+ priority:str='normal'
+ status:str='open'
+ project_id:str|None=None
+ notes:str=Field(default='',max_length=5000)
+ reminder_minutes:int=Field(default=0,ge=0,le=10080)
+
 class ContentInput(Input):
  kind:str
  title:str=Field(min_length=1,max_length=240)
@@ -254,6 +265,49 @@ def create_app(config=None):
  @app.get('/api/activity')
  def activity(page:int=Query(1,ge=1),u=Depends(current),s=Depends(session_db)):
   return {'items':[{'action':a.action,'created':a.created} for a in s.scalars(select(Audit).where(Audit.user_id==u.id).order_by(Audit.created.desc()).offset((page-1)*30).limit(30))]}
+ def agenda_dict(item):
+  return {k:getattr(item,k) for k in ['id','title','description','scheduled_at','deadline','priority','status','project_id','notes','reminder_minutes','created','updated']}
+ def check_agenda(body,u,s):
+  if not body.title.strip() or body.priority not in ('low','normal','high') or body.status not in ('open','in_progress','done'):
+   raise HTTPException(400,'Invalid agenda title, priority or status')
+  for value in (body.scheduled_at,body.deadline):
+   if value:
+    try:
+     parsed=datetime.strptime(value,'%Y-%m-%dT%H:%M')
+     if parsed.strftime('%Y-%m-%dT%H:%M')!=value:raise ValueError()
+    except ValueError:raise HTTPException(400,'Use local Kigali date and time in YYYY-MM-DDTHH:MM format')
+  if body.project_id:
+   project=s.get(Project,body.project_id)
+   if not project or project.user_id!=u.id:raise HTTPException(404,'Project not found')
+ @app.get('/api/agenda')
+ def list_agenda(u=Depends(current),s=Depends(session_db)):
+  return [agenda_dict(x) for x in s.scalars(select(AgendaItem).where(AgendaItem.user_id==u.id).order_by(AgendaItem.created.desc()).limit(500))]
+ @app.post('/api/agenda')
+ def create_agenda(body:AgendaInput,u=Depends(current),s=Depends(session_db)):
+  check_agenda(body,u,s);item=AgendaItem(user_id=u.id,**body.model_dump());s.add(item);s.flush();audit(s,u,'Agenda item created');return agenda_dict(item)
+ @app.put('/api/agenda/{ident}')
+ def update_agenda(ident:str,body:AgendaInput,u=Depends(current),s=Depends(session_db)):
+  item=s.get(AgendaItem,ident)
+  if not item or item.user_id!=u.id:raise HTTPException(404,'Agenda item not found')
+  check_agenda(body,u,s)
+  for k,v in body.model_dump().items():setattr(item,k,v)
+  item.updated=time.time();audit(s,u,'Agenda item updated');return agenda_dict(item)
+ @app.delete('/api/agenda/{ident}')
+ def delete_agenda(ident:str,u=Depends(current),s=Depends(session_db)):
+  item=s.get(AgendaItem,ident)
+  if not item or item.user_id!=u.id:raise HTTPException(404,'Agenda item not found')
+  s.delete(item);audit(s,u,'Agenda item removed');return {'ok':True}
+ @app.get('/api/admin/daily-reminder')
+ def reminder_status(u=Depends(admin),s=Depends(session_db)):
+  from reminders import next_daily
+  rows=s.execute(select(DailyReminder,Delivery).join(Delivery,DailyReminder.delivery_id==Delivery.id).order_by(DailyReminder.day.desc()).limit(30)).all()
+  successful=next((r.day for r,d in rows if d.sent),None)
+  return {'timezone':'Africa/Kigali','next_scheduled':next_daily().isoformat(),'last_successful_day':successful,'history':[{'day':r.day,'sent':d.sent,'attempts':d.attempts,'created':d.created} for r,d in rows]}
+ @app.post('/api/admin/daily-reminder/test')
+ def test_reminder(bg:BackgroundTasks,u=Depends(admin),s=Depends(session_db)):
+  from reminders import DESTINATION,SUBJECT,KIGALI,reminder_text
+  s.add(Delivery(recipient=DESTINATION,subject='[TEST] '+SUBJECT,body=reminder_text(s,datetime.now(KIGALI),u.id)))
+  audit(s,u,'Daily reminder test queued');s.commit();bg.add_task(flush_mail,Factory,cfg);return {'ok':True,'message':'Test queued; delivery depends on the configured mail service.'}
  @app.get('/api/notifications')
  def notifications(u=Depends(current),s=Depends(session_db)):
   return [{'id':n.id,'message':n.message,'read':n.read,'created':n.created} for n in s.scalars(select(Notification).where(Notification.user_id==u.id).order_by(Notification.created.desc()).limit(30))]

@@ -1,0 +1,81 @@
+"""Persistent daily reminder; invoked by an external scheduler, never an in-process timer."""
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+from sqlalchemy import select, text
+from sqlalchemy.orm import sessionmaker
+from models import AgendaItem, DailyReminder, Delivery, Task, User
+from mailer import flush_mail
+
+KIGALI = ZoneInfo('Africa/Kigali')
+DESTINATION = 'sike.studiohub@gmail.com'
+SUBJECT = "Good Morning! It's Time to Work on SIKE STUDIO."
+
+
+def reminder_text(session, now, owner_id):
+    today = now.date().isoformat()
+    # Only administrator-owned work belongs in the administrator digest.
+    admins = [owner_id]
+    items = list(session.scalars(select(AgendaItem).where(AgendaItem.user_id.in_(admins), AgendaItem.status != 'done').order_by(AgendaItem.deadline, AgendaItem.scheduled_at, AgendaItem.title)))
+    tasks = list(session.scalars(select(Task).where(Task.user_id.in_(admins), Task.done == False).order_by(Task.created)))
+    overdue = [i for i in items if i.deadline and i.deadline < now.strftime('%Y-%m-%dT%H:%M')]
+    scheduled = [i for i in items if i.scheduled_at.startswith(today)]
+    upcoming = [i for i in items if i.deadline and i.deadline >= now.strftime('%Y-%m-%dT%H:%M')]
+    def line(i):
+        return '- '+i.title + (' | scheduled '+i.scheduled_at.replace('T',' ') if i.scheduled_at else '') + (' | deadline '+i.deadline.replace('T',' ') if i.deadline else '') + ' | priority '+i.priority
+    def section(title, rows):
+        return '\n'+title+'\n'+ ('\n'.join(rows) if rows else 'None recorded.')+'\n'
+    body = "GOOD MORNING!\n\nIt's 6:00 AM. Time to work on SIKE STUDIO!\n\nAnother day is an opportunity to build something exceptional. Focus on your priorities and make meaningful progress today.\n"
+    body += section("TODAY'S AGENDA (Africa/Kigali)", [line(i) for i in scheduled])
+    body += section('OVERDUE', [line(i) for i in overdue])
+    body += section('UPCOMING DEADLINES', [line(i) for i in upcoming[:20]])
+    body += section('UNFINISHED TASKS', ['- '+t.title for t in tasks[:30]])
+    priority = sorted(items, key=lambda i: (i not in overdue, {'high':0,'normal':1,'low':2}.get(i.priority,1), i.deadline or '9999', i.scheduled_at or '9999'))
+    action = priority[0].title if priority else (tasks[0].title if tasks else None)
+    body += '\nNEXT ACTION\n'+ ('Start with: '+action if action else 'Open your workspace and choose your next step.')
+    return body+'\n\nYOUR SIKE STUDIO WORKDAY STARTS NOW.\nhttps://sikestudio.me\n'
+
+
+def queue_daily(engine, now=None, owner_email=None):
+    if not owner_email:
+        raise ValueError('SIKE_REMINDER_OWNER_EMAIL must identify the administrator whose agenda is included.')
+    now = (now or datetime.now(KIGALI)).astimezone(KIGALI)
+    if now.time() < time(6, 0):
+        return False
+    day = now.date().isoformat()
+    with sessionmaker(engine).begin() as session:
+        if engine.dialect.name == 'postgresql':
+            session.execute(text('SELECT pg_advisory_xact_lock(742106)'))
+        else:
+            session.execute(text('BEGIN IMMEDIATE'))
+        if session.get(DailyReminder, day):
+            return False
+        owner = session.scalar(select(User).where(User.email==owner_email.lower(), User.role=='admin', User.active==True, User.verified==True))
+        if not owner:
+            raise ValueError('Configured reminder owner must be an active, verified administrator.')
+        ident = 'sike-daily-'+day
+        session.add(Delivery(id=ident, recipient=DESTINATION, subject=SUBJECT, body=reminder_text(session,now,owner.id)))
+        session.flush()
+        session.add(DailyReminder(day=day, delivery_id=ident))
+    return True
+
+
+def run_daily(engine, config, now=None):
+    now = (now or datetime.now(KIGALI)).astimezone(KIGALI)
+    queued = queue_daily(engine, now, config.reminder_owner_email)
+    # Only retry today's item. Resend idempotency keys expire; old uncertain
+    # deliveries require manual review rather than an unsafe delayed retry.
+    if now.time() >= time(6, 0):
+        delivery_id = 'sike-daily-'+now.date().isoformat()
+        factory = sessionmaker(engine, expire_on_commit=False)
+        flush_mail(factory, config, delivery_id=delivery_id)
+        with factory() as session:
+            delivery = session.get(Delivery, delivery_id)
+            if not delivery or not delivery.sent:
+                raise RuntimeError('Daily reminder was not accepted by the mail service; inspect the outbox.')
+    return queued
+
+
+def next_daily(now=None):
+    now=(now or datetime.now(KIGALI)).astimezone(KIGALI)
+    target=datetime.combine(now.date(),time(6),KIGALI)
+    return target if now < target else target+timedelta(days=1)

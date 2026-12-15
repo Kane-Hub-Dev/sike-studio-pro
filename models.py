@@ -135,3 +135,25 @@ class Delivery(Base):
  sent:Mapped[bool]=mapped_column(Boolean,default=False)
  attempts:Mapped[int]=mapped_column(Integer,default=0)
  created:Mapped[float]=mapped_column(Float,default=time.time)
+
+class AgendaItem(Base):
+ __tablename__='agenda_items'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True,default=uid)
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
+ title:Mapped[str]=mapped_column(String(300))
+ description:Mapped[str]=mapped_column(Text,default='')
+ scheduled_at:Mapped[str]=mapped_column(String(16),default='')
+ deadline:Mapped[str]=mapped_column(String(16),default='')
+ priority:Mapped[str]=mapped_column(String(20),default='normal')
+ status:Mapped[str]=mapped_column(String(20),default='open')
+ project_id:Mapped[str|None]=mapped_column(ForeignKey('user_projects.id'),nullable=True)
+ notes:Mapped[str]=mapped_column(Text,default='')
+ reminder_minutes:Mapped[int]=mapped_column(Integer,default=0)
+ created:Mapped[float]=mapped_column(Float,default=time.time)
+ updated:Mapped[float]=mapped_column(Float,default=time.time)
+
+class DailyReminder(Base):
+ __tablename__='daily_reminders'
+ day:Mapped[str]=mapped_column(String(10),primary_key=True)
+ delivery_id:Mapped[str]=mapped_column(ForeignKey('mail_outbox.id'),unique=True)
+ created:Mapped[float]=mapped_column(Float,default=time.time)

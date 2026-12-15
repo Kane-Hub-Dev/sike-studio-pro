@@ -192,3 +192,64 @@ def test_login_rate_limit_and_no_secret_leaks(platform):
 
 def test_production_configuration_fails_closed(tmp_path):
  with pytest.raises(RuntimeError):create_app(Config(data_dir=tmp_path,database_url='sqlite:///'+str(tmp_path/'x.sqlite3'),production=True))
+
+
+def test_agenda_and_daily_reminder(platform):
+ from datetime import datetime, timezone
+ from reminders import KIGALI, DESTINATION, SUBJECT, queue_daily, run_daily, next_daily
+ from models import AgendaItem,DailyReminder,Delivery
+ app,c,h,cfg,_=platform
+ from models import Attempt
+ with app.state.factory.begin() as session:session.query(Attempt).delete()
+ member,mh,_,_=register_member(app,cfg)
+ body={'title':'Prepare release','description':'A concrete task','scheduled_at':'2040-01-05T09:00','deadline':'2040-01-05T12:00','priority':'high','status':'open','project_id':None,'notes':'private note','reminder_minutes':0}
+ assert member.get('/api/admin/daily-reminder').status_code==403
+ assert member.post('/api/admin/daily-reminder/test',headers=mh).status_code==403
+ r=c.post('/api/agenda',json=body,headers=h);assert r.status_code==200,r.text;ident=r.json()['id']
+ assert member.put('/api/agenda/'+ident,json=body,headers=mh).status_code==404
+ assert not any(x['id']==ident for x in member.get('/api/agenda').json())
+ bad=dict(body,scheduled_at='not a date');assert c.post('/api/agenda',json=bad,headers=h).status_code==400
+ body['status']='in_progress';assert c.put('/api/agenda/'+ident,json=body,headers=h).status_code==200
+ before=datetime(2040,1,5,3,59,tzinfo=timezone.utc);at_six=datetime(2040,1,5,4,0,tzinfo=timezone.utc)
+ assert before.astimezone(KIGALI).hour==5 and at_six.astimezone(KIGALI).hour==6
+ cfg.reminder_owner_email='admin@example.com'
+ assert not queue_daily(app.state.engine,before,cfg.reminder_owner_email)
+ assert queue_daily(app.state.engine,at_six,cfg.reminder_owner_email)
+ assert not queue_daily(app.state.engine,at_six,cfg.reminder_owner_email)
+ with app.state.factory() as s:
+  record=s.get(DailyReminder,'2040-01-05');mail=s.get(Delivery,record.delivery_id)
+  assert mail.recipient==DESTINATION and mail.subject==SUBJECT and 'Prepare release' in mail.body and '2040-01-05 09:00' in mail.body
+  assert len(s.query(DailyReminder).filter_by(day='2040-01-05').all())==1
+ assert not run_daily(app.state.engine,cfg,at_six)
+ with app.state.factory() as s:
+  assert s.get(Delivery,'sike-daily-2040-01-05').sent
+  assert s.get(Delivery,'sike-daily-2040-01-05').attempts==1
+ assert not run_daily(app.state.engine,cfg,at_six)
+ with app.state.factory() as s:assert s.get(Delivery,'sike-daily-2040-01-05').attempts==1
+ assert next_daily(before).hour==6
+ body['status']='done';assert c.put('/api/agenda/'+ident,json=body,headers=h).json()['status']=='done'
+ assert c.delete('/api/agenda/'+ident,headers=h).status_code==200
+
+
+def test_daily_failure_and_safe_retry(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from dataclasses import replace
+ import mailer
+ from reminders import run_daily
+ from models import Delivery,DailyReminder
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>',reminder_owner_email='admin@example.com')
+ calls=[]
+ def failing(item,config):
+  calls.append(item.id)
+  raise RuntimeError('simulated failure')
+ monkeypatch.setattr(mailer,'_send_resend',failing)
+ when=datetime(2040,1,6,4,0,tzinfo=timezone.utc)
+ with pytest.raises(RuntimeError):run_daily(app.state.engine,config,when)
+ with app.state.factory() as s:
+  record=s.get(DailyReminder,'2040-01-06');delivery=s.get(Delivery,record.delivery_id)
+  assert not delivery.sent and delivery.attempts==1
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ assert not run_daily(app.state.engine,config,when)
+ assert not run_daily(app.state.engine,config,when)
+ assert calls==['sike-daily-2040-01-06','sike-daily-2040-01-06']
