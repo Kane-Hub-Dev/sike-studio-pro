@@ -92,6 +92,9 @@ class Task(Base):
  user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
  title:Mapped[str]=mapped_column(String(300))
  done:Mapped[bool]=mapped_column(Boolean,default=False)
+ scheduled_at:Mapped[str]=mapped_column(String(16),default='')
+ deadline:Mapped[str]=mapped_column(String(16),default='')
+ reminder_minutes:Mapped[int]=mapped_column(Integer,default=30)
  created:Mapped[float]=mapped_column(Float,default=time.time)
 class Bookmark(Base):
  __tablename__='bookmarks'
@@ -179,3 +182,17 @@ class SchedulerRun(Base):
  started:Mapped[float]=mapped_column(Float,default=time.time,index=True)
  finished:Mapped[float|None]=mapped_column(Float,nullable=True)
  status:Mapped[str]=mapped_column(String(20),default='running')
+
+class ItemReminderHistory(Base):
+ __tablename__='item_reminder_history'
+ id:Mapped[str]=mapped_column(String(64),primary_key=True)
+ user_id:Mapped[str]=mapped_column(ForeignKey('platform_users.id'),index=True)
+ item_type:Mapped[str]=mapped_column(String(12))
+ item_id:Mapped[str]=mapped_column(String(64))
+ event_type:Mapped[str]=mapped_column(String(12))
+ event_at:Mapped[str]=mapped_column(String(16))
+ reminder_minutes:Mapped[int]=mapped_column(Integer)
+ notification_id:Mapped[str]=mapped_column(ForeignKey('notifications.id'))
+ delivery_id:Mapped[str]=mapped_column(ForeignKey('mail_outbox.id'),unique=True)
+ cancelled:Mapped[bool]=mapped_column(Boolean,default=False)
+ created:Mapped[float]=mapped_column(Float,default=time.time)

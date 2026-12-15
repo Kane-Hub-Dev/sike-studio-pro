@@ -3,7 +3,7 @@ import argparse,os,sqlite3,subprocess
 from pathlib import Path
 from sqlalchemy.engine import make_url
 from config import Config
-p=argparse.ArgumentParser();p.add_argument('action',choices=['setup-key','backup','restore','verify-sources','migrate','daily-reminder','upload-retry']);p.add_argument('--output');p.add_argument('--input');p.add_argument('--confirm',action='store_true');a=p.parse_args();c=Config.env();url=make_url(c.database_url)
+p=argparse.ArgumentParser();p.add_argument('action',choices=['setup-key','backup','restore','verify-sources','migrate','daily-reminder','upload-retry','item-reminders']);p.add_argument('--output');p.add_argument('--input');p.add_argument('--confirm',action='store_true');a=p.parse_args();c=Config.env();url=make_url(c.database_url)
 def backup(destination):
  target=Path(destination).resolve()
  if target.exists():raise SystemExit('Refusing to overwrite existing backup.')
@@ -26,7 +26,7 @@ elif a.action=='restore':
  src=sqlite3.connect('file:'+str(source)+'?mode=ro',uri=True)
  if src.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise SystemExit('Invalid backup.')
  backup(a.output);dst=sqlite3.connect(target);src.backup(dst);src.close();dst.close();print('Restored. Restart to validate source hashes and migrations.')
-elif a.action in ('daily-reminder','upload-retry'):
+elif a.action in ('daily-reminder','upload-retry','item-reminders'):
  from database import engine_for
  from reminders import run_daily,run_upload_retries
  c.validate()
@@ -37,6 +37,10 @@ elif a.action in ('daily-reminder','upload-retry'):
   if a.action=='daily-reminder':
    queued=run_daily(engine,c)
    print('Daily reminder queued.' if queued else 'No new daily reminder due; pending outbox retried.')
+  elif a.action=='item-reminders':
+   from item_reminders import run_item_reminders
+   count=run_item_reminders(engine,c)
+   print('Item notifications created:',count)
   else:
    count=run_upload_retries(engine,c)
    print('Eligible upload deliveries processed:',count)

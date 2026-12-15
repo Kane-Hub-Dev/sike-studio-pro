@@ -40,6 +40,9 @@ class ProjectInput(Input):
 class TaskInput(Input):
  title:str=Field(min_length=1,max_length=300)
  done:bool=False
+ scheduled_at:str=Field(default='',max_length=16)
+ deadline:str=Field(default='',max_length=16)
+ reminder_minutes:int=Field(default=30,ge=-1,le=10080)
 class AgendaInput(Input):
  title:str=Field(min_length=1,max_length=300)
  description:str=Field(default='',max_length=5000)
@@ -49,7 +52,7 @@ class AgendaInput(Input):
  status:str='open'
  project_id:str|None=None
  notes:str=Field(default='',max_length=5000)
- reminder_minutes:int=Field(default=0,ge=0,le=10080)
+ reminder_minutes:int=Field(default=30,ge=-1,le=10080)
 
 class ContentInput(Input):
  kind:str
@@ -139,7 +142,7 @@ def create_app(config=None):
   return p
  def content_dict(c):return {k:getattr(c,k) for k in ['id','author_id','category_id','kind','title','body','status','visibility','created','updated']}
  def project_dict(p):return {k:getattr(p,k) for k in ['id','user_id','title','status','topic','publish_date','notes','progress','archived','created','updated']}
- def task_dict(t):return {k:getattr(t,k) for k in ['id','title','done','created']}
+ def task_dict(t):return {k:getattr(t,k) for k in ['id','title','done','scheduled_at','deadline','reminder_minutes','created']}
  def block_dict(b):return {'i':b.id,'src':b.document_id,'kind':b.kind,'title':b.title,'parent':b.parent,'level':b.level,'words':b.words,'raw':b.raw}
  def document_dict(d,s,raw=True):
   x={'id':d.id,'file':d.filename,'label':d.label,'kind':d.kind,'position':d.position,'sha256':d.sha256,'count':s.scalar(select(func.count()).select_from(Block).where(Block.document_id==d.id))}
@@ -268,35 +271,42 @@ def create_app(config=None):
  def agenda_dict(item):
   return {k:getattr(item,k) for k in ['id','title','description','scheduled_at','deadline','priority','status','project_id','notes','reminder_minutes','created','updated']}
  def check_agenda(body,u,s):
-  if not body.title.strip() or body.priority not in ('low','normal','high') or body.status not in ('open','in_progress','done'):
+  if not body.title.strip() or body.priority not in ('low','normal','high') or body.status not in ('open','in_progress','done','cancelled'):
    raise HTTPException(400,'Invalid agenda title, priority or status')
+  validate_reminder_dates(body)
+  if body.project_id:
+   project=s.get(Project,body.project_id)
+   if not project or project.user_id!=u.id:raise HTTPException(404,'Project not found')
+ def validate_reminder_dates(body):
   for value in (body.scheduled_at,body.deadline):
    if value:
     try:
      parsed=datetime.strptime(value,'%Y-%m-%dT%H:%M')
      if parsed.strftime('%Y-%m-%dT%H:%M')!=value:raise ValueError()
     except ValueError:raise HTTPException(400,'Use local Kigali date and time in YYYY-MM-DDTHH:MM format')
-  if body.project_id:
-   project=s.get(Project,body.project_id)
-   if not project or project.user_id!=u.id:raise HTTPException(404,'Project not found')
  @app.get('/api/agenda')
  def list_agenda(u=Depends(current),s=Depends(session_db)):
   return [agenda_dict(x) for x in s.scalars(select(AgendaItem).where(AgendaItem.user_id==u.id).order_by(AgendaItem.created.desc()).limit(500))]
  @app.post('/api/agenda')
  def create_agenda(body:AgendaInput,u=Depends(current),s=Depends(session_db)):
-  check_agenda(body,u,s);item=AgendaItem(user_id=u.id,**body.model_dump());s.add(item);s.flush();audit(s,u,'Agenda item created');return agenda_dict(item)
+  from item_reminders import lock_items
+  lock_items(s);check_agenda(body,u,s);item=AgendaItem(user_id=u.id,**body.model_dump());s.add(item);s.flush();audit(s,u,'Agenda item created');return agenda_dict(item)
  @app.put('/api/agenda/{ident}')
  def update_agenda(ident:str,body:AgendaInput,u=Depends(current),s=Depends(session_db)):
-  item=s.get(AgendaItem,ident)
+  from item_reminders import lock_items
+  lock_items(s);item=s.get(AgendaItem,ident)
   if not item or item.user_id!=u.id:raise HTTPException(404,'Agenda item not found')
   check_agenda(body,u,s)
   for k,v in body.model_dump().items():setattr(item,k,v)
-  item.updated=time.time();audit(s,u,'Agenda item updated');return agenda_dict(item)
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,item,'agenda');item.updated=time.time();audit(s,u,'Agenda item updated');return agenda_dict(item)
  @app.delete('/api/agenda/{ident}')
  def delete_agenda(ident:str,u=Depends(current),s=Depends(session_db)):
-  item=s.get(AgendaItem,ident)
+  from item_reminders import lock_items
+  lock_items(s);item=s.get(AgendaItem,ident)
   if not item or item.user_id!=u.id:raise HTTPException(404,'Agenda item not found')
-  s.delete(item);audit(s,u,'Agenda item removed');return {'ok':True}
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,item,'agenda',deleted=True);s.delete(item);audit(s,u,'Agenda item removed');return {'ok':True}
  @app.get('/api/admin/daily-reminder')
  def reminder_status(u=Depends(admin),s=Depends(session_db)):
   from reminders import next_daily
@@ -381,7 +391,17 @@ def create_app(config=None):
   return Response(preview,media_type='image/png',headers={'Content-Disposition':'inline; filename="preview.png"','Cache-Control':'no-store'})
  @app.get('/api/notifications')
  def notifications(u=Depends(current),s=Depends(session_db)):
-  return [{'id':n.id,'message':n.message,'read':n.read,'created':n.created} for n in s.scalars(select(Notification).where(Notification.user_id==u.id).order_by(Notification.created.desc()).limit(30))]
+  result=[]
+  for n in s.scalars(select(Notification).where(Notification.user_id==u.id).order_by(Notification.created.desc()).limit(30)):
+   history=s.scalar(select(ItemReminderHistory).where(ItemReminderHistory.notification_id==n.id,ItemReminderHistory.user_id==u.id))
+   delivery=s.get(Delivery,history.delivery_id) if history else None
+   state=None
+   if delivery:
+    source=s.get(AgendaItem if history.item_type=='agenda' else Task,history.item_id)
+    active=bool(not history.cancelled and source and source.user_id==u.id and (source.status in ('open','in_progress') if history.item_type=='agenda' else not source.done) and source.reminder_minutes==history.reminder_minutes and getattr(source,'scheduled_at' if history.event_type=='scheduled' else 'deadline')==history.event_at)
+    state={'status':'provider_accepted' if delivery.sent else ('cancelled' if not active else ('failed' if delivery.attempts else 'queued')),'attempts':delivery.attempts}
+   result.append({'id':n.id,'message':n.message,'read':n.read,'created':n.created,'delivery':state})
+  return result
  @app.post('/api/notifications/{ident}/read')
  def read_notification(ident:str,u=Depends(current),s=Depends(session_db)):
   n=s.get(Notification,ident)
@@ -452,18 +472,35 @@ def create_app(config=None):
   p=project_record(s,ident,u);audit(s,u,'Project deleted: '+p.title);s.delete(p);return {'ok':True}
  @app.post('/api/tasks')
  def task(body:TaskInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s)
   if not body.title.strip():raise HTTPException(400,'Task cannot be blank')
-  s.add(Task(user_id=u.id,title=body.title,done=body.done));audit(s,u,'Task created');return {'ok':True}
+  validate_reminder_dates(body);t=Task(user_id=u.id,**body.model_dump());s.add(t);s.flush();audit(s,u,'Task created');return {'ok':True,'id':t.id}
+ @app.put('/api/tasks/{ident}')
+ def edit_task(ident:str,body:TaskInput,u=Depends(current),s=Depends(session_db)):
+  from item_reminders import lock_items
+  lock_items(s);t=s.get(Task,ident)
+  if not t or t.user_id!=u.id:raise HTTPException(404,'Task not found')
+  if not body.title.strip():raise HTTPException(400,'Task cannot be blank')
+  validate_reminder_dates(body)
+  for key,value in body.model_dump().items():setattr(t,key,value)
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,t,'task');return {'ok':True}
  @app.patch('/api/tasks/{ident}')
  def toggle_task(ident:str,u=Depends(current),s=Depends(session_db)):
-  t=s.get(Task,ident)
+  from item_reminders import lock_items
+  lock_items(s);t=s.get(Task,ident)
   if not t or t.user_id!=u.id:raise HTTPException(404,'Task not found')
-  t.done=not t.done;return {'ok':True}
+  t.done=not t.done
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,t,'task');return {'ok':True}
  @app.delete('/api/tasks/{ident}')
  def delete_task(ident:str,u=Depends(current),s=Depends(session_db)):
-  t=s.get(Task,ident)
+  from item_reminders import lock_items
+  lock_items(s);t=s.get(Task,ident)
   if not t or t.user_id!=u.id:raise HTTPException(404,'Task not found')
-  s.delete(t);return {'ok':True}
+  from item_reminders import cancel_invalid
+  cancel_invalid(s,t,'task',deleted=True);s.delete(t);return {'ok':True}
  @app.post('/api/pins/{ident}')
  def pin_block(ident:int,u=Depends(admin),s=Depends(session_db)):
   if not s.get(Block,ident):raise HTTPException(404,'Original block not found')

@@ -16,7 +16,7 @@ def reminder_text(session, now, owner_id):
     today = now.date().isoformat()
     # Only administrator-owned work belongs in the administrator digest.
     admins = [owner_id]
-    items = list(session.scalars(select(AgendaItem).where(AgendaItem.user_id.in_(admins), AgendaItem.status != 'done').order_by(AgendaItem.deadline, AgendaItem.scheduled_at, AgendaItem.title)))
+    items = list(session.scalars(select(AgendaItem).where(AgendaItem.user_id.in_(admins), AgendaItem.status.in_(['open','in_progress'])).order_by(AgendaItem.deadline, AgendaItem.scheduled_at, AgendaItem.title)))
     tasks = list(session.scalars(select(Task).where(Task.user_id.in_(admins), Task.done == False).order_by(Task.created)))
     overdue = [i for i in items if i.deadline and i.deadline < now.strftime('%Y-%m-%dT%H:%M')]
     scheduled = [i for i in items if i.scheduled_at.startswith(today)]
@@ -29,7 +29,7 @@ def reminder_text(session, now, owner_id):
     body += section("TODAY'S AGENDA (Africa/Kigali)", [line(i) for i in scheduled])
     body += section('OVERDUE', [line(i) for i in overdue])
     body += section('UPCOMING DEADLINES', [line(i) for i in upcoming[:20]])
-    body += section('UNFINISHED TASKS', ['- '+t.title for t in tasks[:30]])
+    body += section('UNFINISHED TASKS', ['- '+t.title + (' | scheduled '+t.scheduled_at.replace('T',' ') if t.scheduled_at else '') + (' | deadline '+t.deadline.replace('T',' ') if t.deadline else '') for t in tasks[:30]])
     priority = sorted(items, key=lambda i: (i not in overdue, {'high':0,'normal':1,'low':2}.get(i.priority,1), i.deadline or '9999', i.scheduled_at or '9999'))
     action = priority[0].title if priority else (tasks[0].title if tasks else None)
     body += '\nNEXT ACTION\n'+ ('Start with: '+action if action else 'Open your workspace and choose your next step.')

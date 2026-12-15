@@ -52,7 +52,9 @@ def _send_resend(item, config):
 
 def flush_mail(factory, config, delivery_id=None):
     with factory.begin() as session:
-        query = select(Delivery).where(Delivery.sent == False, Delivery.attempts < 10)
+        # Item reminder messages require source-item validation under the item lock.
+        # Never send them via the generic outbox flusher.
+        query = select(Delivery).where(Delivery.sent == False, Delivery.attempts < 10, ~Delivery.id.like('item-%'))
         if delivery_id is not None:
             query = query.where(Delivery.id == delivery_id)
         rows = session.scalars(query.order_by(Delivery.created).limit(50).with_for_update(skip_locked=True)).all()

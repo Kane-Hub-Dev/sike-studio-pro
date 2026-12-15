@@ -360,3 +360,101 @@ def test_upload_retry_background_safety(platform,monkeypatch):
   runs=s.query(SchedulerRun).filter_by(job='upload-retry').order_by(SchedulerRun.started).all()
   assert [x.status for x in runs[-3:]]==['failed','success','success']
  with pytest.raises(ValueError):run_upload_retries(app.state.engine,cfg,now)
+
+
+def test_item_reminders_due_edit_cancel_and_isolation(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from models import Attempt,ItemReminderHistory
+ from item_reminders import run_item_reminders
+ from dataclasses import replace
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ calls=[];monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append((item.id,item.recipient)))
+ with app.state.factory.begin() as s:s.query(Attempt).delete()
+ member,mh,_,_=register_member(app,cfg)
+ task={'title':'Member scheduled task','scheduled_at':'2098-03-10T09:00','deadline':'','reminder_minutes':30}
+ ident=member.post('/api/tasks',json=task,headers=mh).json()['id']
+ ag={'title':'Owner agenda','scheduled_at':'2098-03-10T09:00','reminder_minutes':30}
+ r=c.post('/api/agenda',json=ag,headers=h);assert r.status_code==200,r.text
+ agenda=r.json()['id']
+ assert c.put('/api/tasks/'+ident,json=task,headers=h).status_code==404
+ # 08:29 Kigali, then 08:30 Kigali
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,6,29,tzinfo=timezone.utc))==0
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,6,30,tzinfo=timezone.utc))==2
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,6,31,tzinfo=timezone.utc))==0
+ member_messages=[n['message'] for n in member.get('/api/notifications').json()]
+ owner_messages=[n['message'] for n in c.get('/api/notifications').json()]
+ assert any('Member scheduled task' in x for x in member_messages)
+ assert not any('Member scheduled task' in x for x in owner_messages)
+ # Change time, then complete before it becomes due.
+ task['scheduled_at']='2098-03-10T10:00'
+ assert member.put('/api/tasks/'+ident,json=task,headers=mh).status_code==200
+ assert member.patch('/api/tasks/'+ident,headers=mh).status_code==200
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,7,30,tzinfo=timezone.utc))==0
+ # Reopen and change lead time; exactly one new occurrence is generated.
+ assert member.patch('/api/tasks/'+ident,headers=mh).status_code==200
+ task['reminder_minutes']=15
+ assert member.put('/api/tasks/'+ident,json=task,headers=mh).status_code==200
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,7,45,tzinfo=timezone.utc))==1
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,7,46,tzinfo=timezone.utc))==0
+ ag['scheduled_at']='2098-03-10T11:00';ag['status']='done'
+ assert c.put('/api/agenda/'+agenda,json=ag,headers=h).status_code==200
+ assert run_item_reminders(app.state.engine,config,datetime(2098,3,10,8,30,tzinfo=timezone.utc))==0
+ with app.state.factory() as s:
+  assert s.query(ItemReminderHistory).filter_by(item_id=ident).count()==2
+ assert len(calls)==3
+
+
+def test_item_email_retry_and_completion_suppression(platform,monkeypatch):
+ from datetime import datetime,timezone
+ from dataclasses import replace
+ from models import Delivery,ItemReminderHistory
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ when=datetime(2097,1,1,7,30,tzinfo=timezone.utc)
+ calls=[]
+ def fail(item,config):calls.append(item.id);raise RuntimeError('temporary')
+ monkeypatch.setattr(mailer,'_send_resend',fail)
+ task={'title':'Retry completion safety','scheduled_at':'2097-01-01T10:00','reminder_minutes':30}
+ ident=c.post('/api/tasks',json=task,headers=h).json()['id']
+ with pytest.raises(RuntimeError):run_item_reminders(app.state.engine,config,when)
+ notice=next(x for x in c.get('/api/notifications').json() if 'Retry completion safety' in x['message'])
+ assert notice['delivery']['status']=='failed' and notice['delivery']['attempts']==1
+ assert c.patch('/api/tasks/'+ident,headers=h).status_code==200
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ run_item_reminders(app.state.engine,config,when)
+ notice=next(x for x in c.get('/api/notifications').json() if 'Retry completion safety' in x['message'])
+ assert notice['delivery']['status']=='cancelled' and len(calls)==1
+ # Generic mail flush is not allowed to bypass the reminder source-state check.
+ mailer.flush_mail(app.state.factory,config,delivery_id=calls[0])
+ with app.state.factory() as s:assert not s.get(Delivery,calls[0]).sent
+
+
+def test_item_retry_and_deduplicated_provider_acceptance(platform,monkeypatch):
+ from datetime import datetime,timezone,timedelta
+ from dataclasses import replace
+ from models import Delivery,ItemReminderHistory,SchedulerRun
+ from item_reminders import run_item_reminders
+ import mailer
+ app,c,h,cfg,_=platform
+ config=replace(cfg,mail_backend='resend',resend_api_key='test-only',resend_from='Test <test@example.com>')
+ when=datetime(2096,4,2,7,30,tzinfo=timezone.utc);calls=[]
+ task={'title':'Retry stable key','deadline':'2096-04-02T10:00','reminder_minutes':30}
+ ident=c.post('/api/tasks',json=task,headers=h).json()['id']
+ def failing(item,config):calls.append(item.id);raise RuntimeError('temporary')
+ monkeypatch.setattr(mailer,'_send_resend',failing)
+ with pytest.raises(RuntimeError):run_item_reminders(app.state.engine,config,when)
+ monkeypatch.setattr(mailer,'_send_resend',lambda item,config:calls.append(item.id))
+ assert run_item_reminders(app.state.engine,config,when+timedelta(minutes=1))==0
+ assert run_item_reminders(app.state.engine,config,when+timedelta(minutes=2))==0
+ assert len(calls)==2 and calls[0]==calls[1]
+ with app.state.factory() as s:
+  history=s.query(ItemReminderHistory).filter_by(item_id=ident).one();delivery=s.get(Delivery,history.delivery_id)
+  assert delivery.sent and delivery.attempts==2
+  runs=s.query(SchedulerRun).filter_by(job='item-reminders').order_by(SchedulerRun.started).all()
+  assert [r.status for r in runs[-3:]]==['failed','success','success']
+ notice=next(n for n in c.get('/api/notifications').json() if 'Retry stable key' in n['message'])
+ assert notice['delivery']['status']=='provider_accepted'
